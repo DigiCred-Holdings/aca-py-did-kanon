@@ -183,10 +183,10 @@ async def put_key(request: web.Request) -> web.Response:
 async def get_org(request: web.Request) -> web.Response:
     context: AdminRequestContext = request["context"]
     service = _service(request)
-    signer = await service.signer(context.profile)
-    org = await service.client.get_org(signer.org_uuid)
-    org["signer"] = {"address": signer.address, **await service.client.membership(signer.org_uuid, signer.address)}
-    org["pending_admin"] = await service.client.pending_admin(signer.org_uuid)
+    address, org_uuid = await service.identity(context.profile)
+    org = await service.client.get_org(org_uuid)
+    org["signer"] = {"address": address, **await service.client.membership(org_uuid, address)}
+    org["pending_admin"] = await service.client.pending_admin(org_uuid)
     return web.json_response(org)
 
 

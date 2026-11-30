@@ -238,3 +238,42 @@ async def test_f74_accept_admin_signs_with_the_tenant_key(service: KanonService,
     assert resp.status == 200 and sent == [(Account.from_key(KEY).address, SETTINGS["org_id"])]
     resp = await routes.accept_admin(FakeRequest(await make_context(service), {"org_id": "nope"}))
     assert resp.status == 400
+
+
+async def test_get_org_never_loads_the_private_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    service = KanonService(
+        KanonV2Config.from_settings({k: v for k, v in SETTINGS.items() if k not in ("operator_key", "org_id")})
+    )
+    address = Account.from_key(KEY).address
+    org_uuid = SETTINGS["org_id"]
+
+    class Keys:
+        shared = False
+
+        async def get_address(self, tenant_ref: Optional[str]) -> Optional[str]:
+            return address
+
+        async def get_private_key(self, tenant_ref: Optional[str]) -> str:
+            raise AssertionError("get_org read the private key")
+
+    async def org_of(addr: str, vdr: Optional[str] = None) -> Optional[str]:
+        return org_uuid if addr == address else None
+
+    async def get_org(uuid: str, vdr: Optional[str] = None) -> dict[str, Any]:
+        return {"org_id": uuid}
+
+    async def membership(uuid: str, addr: str) -> dict[str, bool]:
+        return {"member": True, "admin": True, "invited": False}
+
+    async def pending_admin(uuid: str) -> Optional[str]:
+        return None
+
+    service.keys = Keys()  # type: ignore[assignment]
+    for name, fn in (("org_of", org_of), ("get_org", get_org), ("membership", membership), ("pending_admin", pending_admin)):
+        monkeypatch.setattr(service.client, name, fn)
+    out = body(await routes.get_org(FakeRequest(await make_context(service))))
+    assert out == {
+        "org_id": org_uuid,
+        "signer": {"address": address, "member": True, "admin": True, "invited": False},
+        "pending_admin": None,
+    }
