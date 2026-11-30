@@ -21,7 +21,7 @@ from acapy_agent.utils.testing import create_test_profile
 
 from did_kanon.v2_0.errors import ContractRevert, KanonContractError, KanonInternalError
 from did_kanon.v2_0.revocation import listener as listener_module
-from did_kanon.v2_0.revocation.batcher import KanonLeafBatcher
+from did_kanon.v2_0.revocation.batcher import BLOCKED, KanonLeafBatcher
 from did_kanon.v2_0.revocation.listener import KanonRevocationListener, install_issuer_hooks
 from did_kanon.v2_0.revocation.records import KanonLeafRecord
 
@@ -323,6 +323,57 @@ async def test_cli1_revoke_while_inserts_are_refused_still_zeroes_a_landed_leaf(
     env.client.fail_next_insert = KanonContractError(ContractRevert("OrgNotApproved", ()))
     out = await env.batcher.revoke_cred_exs(env.profile, [landed.cred_ex_id, unsent.cred_ex_id])
     assert [(r.state, r.index) for r in out] == [("revoked", 0), ("revoked", None)]
+    assert env.client.revokes == [[0]] and env.client.tree == [0]
+    blocked = await env.record(unsent.cred_ex_id)
+    assert (blocked.insert_unconfirmed, blocked.error) == (True, BLOCKED)
+
+
+async def lost_and_pending(env: Env) -> tuple[V20CredExRecord, list[int]]:
+    """Issue one credential whose insert is sent but its receipt lost, with the tx still in the mempool."""
+    record = await issued(env)
+    pending: list[int] = []
+
+    async def lost(signer: Any, cred_def_id: str, leaves: list[int]) -> Any:
+        env.client.inserts.append(list(leaves))
+        pending.extend(leaves)
+        raise KanonInternalError("transaction 0xaa not mined in time")
+
+    env.client.insert_leaves = lost  # type: ignore[method-assign]
+    assert await env.batcher.flush(env.profile, CRED_DEF) == 1
+    del env.client.insert_leaves
+    return record, pending
+
+
+def land(env: Env, leaves: list[int]) -> None:
+    for leaf in leaves:
+        env.client.seen[leaf] = len(env.client.tree)
+        env.client.tree.append(leaf)
+
+
+async def test_a_pending_insert_that_lands_in_the_revoke_insert_block_still_gets_revoked(env: Env) -> None:
+    record, pending = await lost_and_pending(env)
+
+    async def same_block(signer: Any, cred_def_id: str, leaves: list[int]) -> Any:
+        del env.client.insert_leaves
+        land(env, pending)
+        raise KanonContractError(None, "KanonRevocationRegistry.insertLeaves reverted on chain")
+
+    env.client.insert_leaves = same_block  # type: ignore[method-assign]
+    (out,) = await env.batcher.revoke_cred_exs(env.profile, [record.cred_ex_id])
+    assert (out.state, out.index, out.insert_unconfirmed) == ("revoked", 0, False)
+    assert env.client.revokes == [[0]] and env.client.tree == [0]
+
+
+async def test_a_pending_insert_that_lands_after_a_refused_revoke_is_revoked_on_retry(env: Env) -> None:
+    record, pending = await lost_and_pending(env)
+    env.client.fail_next_insert = KanonContractError(ContractRevert("OrgNotApproved", (b"\x00" * 16,)))
+    (out,) = await env.batcher.revoke_cred_exs(env.profile, [record.cred_ex_id])
+    assert (out.state, out.index, out.insert_unconfirmed, out.error) == ("revoked", None, True, BLOCKED)
+    assert env.client.revokes == []
+
+    land(env, pending)
+    (again,) = await env.batcher.revoke_cred_exs(env.profile, [record.cred_ex_id])
+    assert (again.state, again.index, again.insert_unconfirmed, again.error) == ("revoked", 0, False, None)
     assert env.client.revokes == [[0]] and env.client.tree == [0]
 
 

@@ -165,9 +165,9 @@ class KanonLeafBatcher:
 
         Every record gets a leafIndexOf read. A flagged leaf not found yet may still sit in a pending insert, so it
         is inserted here: the pending tx mines first (lower nonce) and this one hits DuplicateLeaf, or the pending
-        one was dropped and this one lands. When the contract refuses inserts (paused, SUSPENDED), a pending insert
-        is refused the same way and the leaf stays off. When the client refuses the write (VDR inactive, no key),
-        the leaf is blocked: insertLeaves itself does not check the VDR, so a pending insert can still land.
+        one was dropped and this one lands. Any other refusal or revert leaves the flagged leaves blocked after one
+        more leafIndexOf read: the pending insert may have landed in the same block, or may land after a
+        reinstatement or unpause, so only a later revoke can tell.
         """
         client = self._service.client
         resolved: list[KanonLeafRecord] = []
@@ -189,8 +189,13 @@ class KanonLeafBatcher:
                     tx, indices = await client.insert_leaves(signer, cred_def_id, list(absent))
                 except KanonContractError as err:
                     if err.error_name != "DuplicateLeaf" or err.revert is None:
-                        LOGGER.info("did:kanon: inserts refused for %s (%s), unconfirmed leaves stay off chain", cred_def_id, err.error_name)
-                        return resolved, []
+                        LOGGER.warning("did:kanon: inserts refused for %s (%s), rechecking unconfirmed leaves", cred_def_id, err.message)
+                        for leaf, record in list(absent.items()):
+                            index = await client.leaf_index_of(cred_def_id, leaf)
+                            if index is not None:
+                                record.index = index
+                                resolved.append(absent.pop(leaf))
+                        return resolved, list(absent.values())
                     leaf, index = (int(a) for a in err.revert.args)
                     record = absent.pop(leaf)
                     record.index = index
