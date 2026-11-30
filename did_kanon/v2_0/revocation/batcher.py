@@ -9,8 +9,8 @@ from typing import TYPE_CHECKING, Any, Optional, Sequence
 from acapy_agent.core.profile import Profile
 
 from did_kanon.v2_0.errors import KanonContractError, KanonError, KanonNotFound, KanonWriteRejected
-from did_kanon.v2_0.revocation.encoding import MAX_INSERT, MAX_REVOKE
-from did_kanon.v2_0.revocation.records import KanonLeafRecord
+from did_kanon.v2_0.revocation.encoding import DEPTH, MAX_INSERT, MAX_REVOKE
+from did_kanon.v2_0.revocation.records import ErrorKind, KanonLeafRecord
 
 if TYPE_CHECKING:
     from did_kanon.v2_0.service import KanonService
@@ -21,6 +21,10 @@ WEBHOOK_EVENT = "acapy::webhook::kanon_revocation"
 FLUSH_AT = 200
 MAX_BACKOFF_S = 300.0
 BLOCKED = "insert unconfirmed and writes refused, retry the revoke"
+CAPACITY = 1 << DEPTH
+REGISTRY_FULL = "revocation registry full, create a new cred def"
+_FINAL_STATUSES = ("REVOKED", "ARCHIVED")
+_STATUS_REVERTS = ("OrgNotApproved", "DidNotApproved", "CredDefNotApproved")
 
 Key = tuple[str, str]
 
@@ -59,30 +63,41 @@ class KanonLeafBatcher:
         await asyncio.gather(*tasks, return_exceptions=True)
 
     async def _run(self, key: Key, profile: Profile, cred_def_id: str) -> None:
+        """Flushes every interval, or early at FLUSH_AT queued leaves. After a failed insert it backs off,
+        doubling up to MAX_BACKOFF_S and ignoring early wakes, until an insert lands."""
         wake = self._wake[key]
         delay = self._interval_s
+        backing_off = False
         try:
             while True:
-                try:
-                    await asyncio.wait_for(wake.wait(), delay)
-                except TimeoutError:
-                    pass
+                if backing_off:
+                    await asyncio.sleep(delay)
+                else:
+                    try:
+                        await asyncio.wait_for(wake.wait(), delay)
+                    except TimeoutError:
+                        pass
                 wake.clear()
                 self._pending[key] = 0
                 try:
-                    left = await self.flush(profile, cred_def_id)
+                    left, failed = await self._flush(profile, cred_def_id)
                 except Exception:
-                    LOGGER.exception("did:kanon: flush for %s failed, retrying in %.0f s", cred_def_id, delay)
-                    delay = min(delay * 2, MAX_BACKOFF_S)
-                    continue
-                if left == 0:
+                    LOGGER.exception("did:kanon: flush for %s failed", cred_def_id)
+                    left, failed = 1, True
+                if left == 0 and not failed:
                     return
-                delay = self._interval_s
+                backing_off = failed
+                delay = min(delay * 2, MAX_BACKOFF_S) if failed else self._interval_s
         finally:
             self._tasks.pop(key, None)
 
     async def flush(self, profile: Profile, cred_def_id: str) -> int:
-        """Insert up to MAX_INSERT queued leaves. Returns how many stay queued, counting at most one past the batch.
+        left, _failed = await self._flush(profile, cred_def_id)
+        return left
+
+    async def _flush(self, profile: Profile, cred_def_id: str) -> tuple[int, bool]:
+        """Insert up to MAX_INSERT queued leaves. Returns how many stay queued, counting at most one past the batch,
+        and whether the insert failed.
 
         Each record is flagged insert_unconfirmed under the cred def lock before the insert is sent, so a crash,
         a cancel or an error after the send, and a revoke while the insert is in flight, find it on chain
@@ -100,27 +115,45 @@ class KanonLeafBatcher:
                 batch, newly_flagged = await self._mark_unconfirmed(profile, head)
             rest = len(queued) - len(head)
             if not batch:
-                return rest
+                return rest, False
+            newly = {r.cred_ex_id for r in newly_flagged}
             try:
-                await self._insert(profile, cred_def_id, batch)
+                dropped = await self._insert(profile, cred_def_id, batch, newly)
             except Exception as err:
+                refused = isinstance(err, (KanonContractError, KanonWriteRejected))
+                if refused and await self._final(cred_def_id, err):
+                    if await self._fail(profile, cred_def_id, batch, newly, err):
+                        return rest, False
                 LOGGER.warning("did:kanon: insertLeaves for %s failed, retrying later: %s", cred_def_id, err)
                 async with self.lock(profile, cred_def_id):
-                    if isinstance(err, (KanonContractError, KanonWriteRejected)):
+                    if refused:
                         # Refused before the send or reverted on chain, so these leaves are not on chain.
                         await self._unflag(profile, newly_flagged)
-                    await self._note_failure(profile, batch, f"leaf insert failed, retrying: {err}")
-                return len(batch) + rest
-            return rest
+                    await self._note_failure(profile, batch, err, "refused" if refused else "transient")
+                return len(batch) + rest, True
+            return dropped + rest, False
 
-    async def _insert(self, profile: Profile, cred_def_id: str, batch: Sequence[KanonLeafRecord]) -> None:
+    async def _insert(
+        self, profile: Profile, cred_def_id: str, batch: Sequence[KanonLeafRecord], newly: set[str]
+    ) -> int:
+        """Returns how many leaves were left out because the registry has no room for them."""
         client = self._service.client
         signer = await self._service.signer(profile)
         pending = {int(str(r.leaf)): r for r in batch}
+        dropped: list[KanonLeafRecord] = []
         while pending:
             try:
                 tx, indices = await client.insert_leaves(signer, cred_def_id, list(pending))
             except KanonContractError as err:
+                if err.error_name == "RegistryFull" and err.revert is not None:
+                    room = CAPACITY - int(err.revert.args[0])
+                    if 0 < room < len(pending):
+                        left_out = list(pending.values())[room:]
+                        pending = dict(list(pending.items())[:room])
+                        async with self.lock(profile, cred_def_id):
+                            await self._unflag(profile, [r for r in left_out if r.cred_ex_id in newly])
+                        dropped.extend(left_out)
+                        continue
                 if err.error_name != "DuplicateLeaf" or err.revert is None:
                     raise
                 leaf, index = (int(a) for a in err.revert.args)
@@ -130,6 +163,7 @@ class KanonLeafBatcher:
             for leaf, record in pending.items():
                 await self._settle(profile, cred_def_id, record, indices[leaf], tx.tx_hash)
             pending = {}
+        return len(dropped)
 
     async def _mark_unconfirmed(
         self, profile: Profile, batch: Sequence[KanonLeafRecord]
@@ -157,13 +191,68 @@ class KanonLeafBatcher:
                     fresh.insert_unconfirmed = False
                     await fresh.save(session)
 
-    async def _note_failure(self, profile: Profile, records: Sequence[KanonLeafRecord], error: str) -> None:
+    async def _note_failure(
+        self, profile: Profile, records: Sequence[KanonLeafRecord], err: Exception, kind: ErrorKind
+    ) -> None:
+        error = f"leaf insert {'refused' if kind == 'refused' else 'failed'}, retrying: {err}"
         async with profile.session() as session:
             for record in records:
                 fresh = await KanonLeafRecord.retrieve(session, record.cred_ex_id)
-                if fresh is not None and fresh.state == "queued" and fresh.error != error:
-                    fresh.error = error
+                if fresh is not None and fresh.state == "queued" and (fresh.error, fresh.error_kind) != (error, kind):
+                    fresh.error, fresh.error_kind = error, kind
                     await fresh.save(session)
+
+    async def _final(self, cred_def_id: str, err: Exception) -> bool:
+        """Whether no later insert of this cred def can succeed. A status refusal is final only once the org, its
+        DID or the cred def is REVOKED or ARCHIVED, since SUSPENDED can be lifted."""
+        name = err.error_name if isinstance(err, KanonContractError) else None
+        if name in ("RegistryFull", "NotRevocable"):
+            return True
+        if name not in _STATUS_REVERTS:
+            return False
+        try:
+            auth = (await self._service.client.cred_def_authorization(cred_def_id))["authorization"]
+        except KanonError:
+            return False
+        return any(auth[part] in _FINAL_STATUSES for part in ("issuerOrg", "did", "credDef"))
+
+    async def _fail(
+        self, profile: Profile, cred_def_id: str, batch: Sequence[KanonLeafRecord], newly: set[str], err: Exception
+    ) -> bool:
+        """Mark the batch failed for good. A leaf flagged by an earlier send may be on chain, so it is looked up
+        first. Returns False when that lookup fails, and the batch stays queued."""
+        client = self._service.client
+        landed: dict[str, int] = {}
+        try:
+            for record in batch:
+                if record.cred_ex_id not in newly:
+                    index = await client.leaf_index_of(cred_def_id, int(str(record.leaf)))
+                    if index is not None:
+                        landed[record.cred_ex_id] = index
+        except KanonError:
+            return False
+        for record in batch:
+            if record.cred_ex_id in landed:
+                await self._settle(profile, cred_def_id, record, landed[record.cred_ex_id], None)
+        if isinstance(err, KanonContractError) and err.error_name == "RegistryFull":
+            reason = REGISTRY_FULL
+        else:
+            reason = f"leaf insert refused for good, this credential can never pass a Kanon verifier: {err}"
+        failed: list[str] = []
+        async with self.lock(profile, cred_def_id):
+            async with profile.session() as session:
+                for record in batch:
+                    fresh = await KanonLeafRecord.retrieve(session, record.cred_ex_id)
+                    if fresh is None or fresh.state != "queued" or fresh.cred_ex_id in landed:
+                        continue
+                    fresh.state, fresh.error, fresh.error_kind = "failed", reason, "refused"
+                    fresh.insert_unconfirmed = fresh.cred_ex_id not in newly
+                    await fresh.save(session)
+                    failed.append(fresh.cred_ex_id)
+        LOGGER.error("did:kanon: %d leaves of %s failed for good: %s", len(failed), cred_def_id, err)
+        for cred_ex_id in failed:
+            await emit(profile, "failed", {"cred_ex_id": cred_ex_id, "error": reason})
+        return True
 
     async def _resolve_unconfirmed(
         self, profile: Profile, cred_def_id: str, records: Sequence[KanonLeafRecord]
@@ -243,12 +332,12 @@ class KanonLeafBatcher:
             fresh.txs.append(tx_hash)
         fresh.index, fresh.insert_unconfirmed = index, False
         if fresh.state != "revoked":
-            fresh.state, fresh.error = "active", None
+            fresh.state, fresh.error, fresh.error_kind = "active", None, None
             async with profile.session() as session:
                 await fresh.save(session)
             await emit(profile, "registered", {"cred_ex_id": fresh.cred_ex_id, "index": index, "tx": tx_hash})
             return
-        fresh.error = "the leaf landed after the revoke, revoking it"
+        fresh.error, fresh.error_kind = "the leaf landed after the revoke, revoking it", None
         async with profile.session() as session:
             await fresh.save(session)
         try:
@@ -286,7 +375,9 @@ class KanonLeafBatcher:
         unsure = [
             r
             for r in records
-            if r.leaf is not None and r.index is None and (r.state == "queued" or (r.state == "revoked" and r.insert_unconfirmed))
+            if r.leaf is not None
+            and r.index is None
+            and (r.state == "queued" or (r.state in ("revoked", "failed") and r.insert_unconfirmed))
         ]
         on_chain, blocked = await self._resolve_unconfirmed(profile, cred_def_id, unsure)
         late = [r for r in records if r.state == "revoked" and r.index is not None and r not in on_chain]
@@ -296,16 +387,18 @@ class KanonLeafBatcher:
         async with profile.session() as session:
             for record in records:
                 if record in blocked:
-                    record.state, record.error = "revoked", BLOCKED
+                    record.state, record.error, record.error_kind = "revoked", BLOCKED, "refused"
                     await record.save(session)
-                elif record not in on_chain and (record.state in ("committed", "unbound", "queued") or record in unsure):
-                    record.state, record.insert_unconfirmed, record.error = "revoked", False, None
+                elif record not in on_chain and (
+                    record.state in ("committed", "unbound", "queued", "failed") or record in unsure
+                ):
+                    record.state, record.insert_unconfirmed, record.error, record.error_kind = "revoked", False, None, None
                     await record.save(session)
         to_send = [r for r in records if (r.state == "active" or r in on_chain) and r.index is not None]
         txs = await self._send_revoke(profile, cred_def_id, [int(str(r.index)) for r in to_send])
         async with profile.session() as session:
             for record in to_send:
-                record.state, record.insert_unconfirmed, record.error = "revoked", False, None
+                record.state, record.insert_unconfirmed, record.error, record.error_kind = "revoked", False, None, None
                 record.txs.extend(txs)
                 await record.save(session)
         return records

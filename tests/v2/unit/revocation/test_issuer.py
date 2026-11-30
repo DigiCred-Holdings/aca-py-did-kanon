@@ -20,8 +20,9 @@ from acapy_agent.protocols.issue_credential.v2_0.models.cred_ex_record import V2
 from acapy_agent.utils.testing import create_test_profile
 
 from did_kanon.v2_0.errors import ContractRevert, KanonContractError, KanonInternalError
+from did_kanon.v2_0.revocation import batcher as batcher_module
 from did_kanon.v2_0.revocation import listener as listener_module
-from did_kanon.v2_0.revocation.batcher import BLOCKED, KanonLeafBatcher
+from did_kanon.v2_0.revocation.batcher import BLOCKED, REGISTRY_FULL, KanonLeafBatcher
 from did_kanon.v2_0.revocation.listener import KanonRevocationListener, install_issuer_hooks
 from did_kanon.v2_0.revocation.records import KanonLeafRecord
 
@@ -44,6 +45,8 @@ class FakeClient:
         self.revokes: list[list[int]] = []
         self.lose_next_receipt = False
         self.fail_next_insert: Optional[Exception] = None
+        self.capacity: Optional[int] = None
+        self.statuses = {"issuerOrg": "APPROVED", "did": "APPROVED", "credDef": "APPROVED"}
 
     async def revocation_of(self, cred_def_id: str) -> Optional[str]:
         return self.revocable.get(cred_def_id)
@@ -56,6 +59,8 @@ class FakeClient:
         if self.fail_next_insert is not None:
             err, self.fail_next_insert = self.fail_next_insert, None
             raise err
+        if self.capacity is not None and len(self.tree) + len(leaves) > self.capacity:
+            raise KanonContractError(ContractRevert("RegistryFull", (len(self.tree), len(leaves))))
         for leaf in leaves:
             if leaf in self.seen:
                 raise KanonContractError(ContractRevert("DuplicateLeaf", (leaf, self.seen[leaf])))
@@ -68,6 +73,9 @@ class FakeClient:
             self.lose_next_receipt = False
             raise KanonInternalError("transaction not mined in time")
         return Tx(len(self.inserts)), indices
+
+    async def cred_def_authorization(self, cred_def_id: str) -> dict[str, Any]:
+        return {"authorization": dict(self.statuses)}
 
     async def leaf_at(self, cred_def_id: str, index: int) -> int:
         return self.tree[index]
@@ -576,3 +584,99 @@ async def test_two_flushes_of_one_cred_def_never_send_the_same_batch(env: Env) -
     slow_inserts(env, 0.2)
     assert sorted(await asyncio.gather(*(env.batcher.flush(env.profile, CRED_DEF) for _ in range(2)))) == [0, 0]
     assert env.client.inserts == [[int(HOLDER["leaf"])]]
+
+
+def refuse_inserts(env: Env, name: str = "OrgNotApproved") -> list[float]:
+    attempts: list[float] = []
+
+    async def refused(signer: Any, cred_def_id: str, leaves: list[int]) -> Any:
+        attempts.append(asyncio.get_running_loop().time())
+        raise KanonContractError(ContractRevert(name, (b"\x00" * 16,)))
+
+    env.client.insert_leaves = refused  # type: ignore[method-assign]
+    return attempts
+
+
+async def test_refused_inserts_back_off_and_recover_once_inserts_work(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(batcher_module, "MAX_BACKOFF_S", 0.16)
+    record = await issued(env)
+    env.client.statuses["issuerOrg"] = "SUSPENDED"
+    attempts = refuse_inserts(env)
+    batcher = KanonLeafBatcher(env.service, interval_s=0.01)  # type: ignore[arg-type]
+    batcher.enqueue(env.profile, CRED_DEF)
+    await asyncio.sleep(0.6)
+    gaps = [b - a for a, b in zip(attempts, attempts[1:])]
+    assert 3 <= len(attempts) <= 8 and gaps[0] < gaps[2] and max(gaps) < 0.3
+    rec = await env.record(record.cred_ex_id)
+    assert (rec.state, rec.error_kind, rec.insert_unconfirmed) == ("queued", "refused", False)
+
+    del env.client.insert_leaves
+    for _ in range(50):
+        if (await env.record(record.cred_ex_id)).state == "active":
+            break
+        await asyncio.sleep(0.02)
+    rec = await env.record(record.cred_ex_id)
+    assert (rec.state, rec.error, rec.error_kind) == ("active", None, None)
+    assert not batcher._tasks
+    await batcher.close()
+
+
+@pytest.mark.parametrize("part", ["issuerOrg", "did", "credDef"])
+async def test_a_final_status_refusal_fails_the_leaves_once_and_ends_the_task(env: Env, part: str) -> None:
+    record = await issued(env)
+    env.client.statuses[part] = "REVOKED"
+    attempts = refuse_inserts(env, {"issuerOrg": "OrgNotApproved", "did": "DidNotApproved", "credDef": "CredDefNotApproved"}[part])
+    batcher = KanonLeafBatcher(env.service, interval_s=0.01)  # type: ignore[arg-type]
+    batcher.enqueue(env.profile, CRED_DEF)
+    await asyncio.sleep(0.2)
+    assert len(attempts) == 1 and not batcher._tasks
+    rec = await env.record(record.cred_ex_id)
+    assert (rec.state, rec.error_kind, rec.insert_unconfirmed) == ("failed", "refused", False)
+    await settle_events()
+    assert [e["event"] for e in env.events] == ["kanon::revocation::failed"]
+    await batcher.close()
+
+    (out,) = await env.batcher.revoke_cred_exs(env.profile, [record.cred_ex_id])
+    assert (out.state, out.index) == ("revoked", None) and env.client.revokes == []
+
+
+async def test_a_full_registry_takes_what_fits_and_fails_the_rest(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(batcher_module, "CAPACITY", 1)
+    env.client.capacity = 1
+    first, second = await issued(env), await issued(env, SECOND)
+    assert await env.batcher.flush(env.profile, CRED_DEF) == 1
+    states = {r.cred_ex_id: (await env.record(r.cred_ex_id)).state for r in (first, second)}
+    assert sorted(states.values()) == ["active", "queued"] and len(env.client.tree) == 1
+    left = next(i for i, s in states.items() if s == "queued")
+    assert (await env.record(left)).insert_unconfirmed is False
+
+    assert await env.batcher.flush(env.profile, CRED_DEF) == 0
+    rec = await env.record(left)
+    assert (rec.state, rec.error) == ("failed", REGISTRY_FULL)
+    await settle_events()
+    assert {"event": "kanon::revocation::failed", "cred_ex_id": left, "error": REGISTRY_FULL} in env.events
+
+
+async def test_a_final_refusal_keeps_a_leaf_that_an_earlier_send_put_on_chain(env: Env) -> None:
+    record = await issued(env)
+    env.client.lose_next_receipt = True
+    await env.batcher.flush(env.profile, CRED_DEF)
+    env.client.statuses["issuerOrg"] = "REVOKED"
+    env.client.fail_next_insert = KanonContractError(ContractRevert("OrgNotApproved", (b"\x00" * 16,)))
+    assert await env.batcher.flush(env.profile, CRED_DEF) == 0
+    rec = await env.record(record.cred_ex_id)
+    assert (rec.state, rec.index, rec.insert_unconfirmed) == ("active", 0, False)
+
+
+async def test_an_rpc_error_on_insert_is_transient_and_a_refusal_is_not(env: Env) -> None:
+    record = await issued(env)
+    env.client.fail_next_insert = KanonInternalError("connection reset")
+    await env.batcher.flush(env.profile, CRED_DEF)
+    rec = await env.record(record.cred_ex_id)
+    assert (rec.state, rec.error_kind, rec.insert_unconfirmed) == ("queued", "transient", True)
+    assert rec.error and rec.error.startswith("leaf insert failed")
+    env.client.fail_next_insert = KanonContractError(ContractRevert("EnforcedPause", ()))
+    await env.batcher.flush(env.profile, CRED_DEF)
+    rec = await env.record(record.cred_ex_id)
+    assert (rec.state, rec.error_kind) == ("queued", "refused")
+    assert rec.error and rec.error.startswith("leaf insert refused")

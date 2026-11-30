@@ -9,7 +9,8 @@ from acapy_agent.storage.base import BaseStorage
 from acapy_agent.storage.error import StorageNotFoundError
 from acapy_agent.storage.record import StorageRecord
 
-LeafState = Literal["committed", "unbound", "queued", "active", "revoked"]
+LeafState = Literal["committed", "unbound", "queued", "active", "revoked", "failed"]
+ErrorKind = Literal["refused", "transient"]
 
 RECORD_TYPE = "kanon_leaf_v2"
 
@@ -25,6 +26,8 @@ class KanonLeafRecord:
     index: Optional[int] = None
     txs: list[str] = field(default_factory=list)
     error: Optional[str] = None
+    # "refused": the chain or the client refused the write. "transient": an RPC error, the write may have landed.
+    error_kind: Optional[ErrorKind] = None
     # An insertLeaves for this leaf was sent but not confirmed (lost receipt), so it may be on chain.
     insert_unconfirmed: bool = False
     attr_names: Optional[list[str]] = None

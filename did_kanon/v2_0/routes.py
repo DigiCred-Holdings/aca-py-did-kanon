@@ -413,6 +413,7 @@ async def revocation_status(request: web.Request) -> web.Response:
             "state": record.state,
             "txs": record.txs,
             "error": record.error,
+            "error_kind": record.error_kind,
             "onChainLeafIsZero": on_chain_zero,
         }
     )
