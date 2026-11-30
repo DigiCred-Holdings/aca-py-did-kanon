@@ -238,14 +238,36 @@ async def test_failed_insert_stays_queued(env: Env) -> None:
     assert (landed.state, landed.error) == ("active", None)
 
 
-async def test_duplicate_of_a_revoked_leaf_is_marked_revoked(env: Env) -> None:
+async def test_duplicate_leaf_is_marked_active_and_a_revoke_still_goes_out(env: Env) -> None:
     record = await issued(env)
     leaf = int(HOLDER["leaf"])
     env.client.seen[leaf] = 0
     env.client.tree.append(0)
     await env.batcher.flush(env.profile, CRED_DEF)
     rec = await env.record(record.cred_ex_id)
-    assert (rec.state, rec.index) == ("revoked", 0)
+    assert (rec.state, rec.index) == ("active", 0)
+    await env.batcher.revoke_cred_exs(env.profile, [record.cred_ex_id])
+    assert env.client.revokes == [[0]]
+
+
+async def test_a_stale_leaf_read_after_duplicate_leaf_never_marks_a_live_leaf_revoked(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    record = await issued(env)
+    env.client.lose_next_receipt = True
+    await env.batcher.flush(env.profile, CRED_DEF)
+
+    async def lagging(cred_def_id: str, index: int) -> int:
+        return 0
+
+    monkeypatch.setattr(env.client, "leaf_at", lagging)
+    await env.batcher.flush(env.profile, CRED_DEF)
+    rec = await env.record(record.cred_ex_id)
+    assert (rec.state, rec.index, rec.insert_unconfirmed) == ("active", 0, False)
+    assert env.client.tree == [int(HOLDER["leaf"])] and env.client.revokes == []
+    monkeypatch.undo()
+    await env.batcher.revoke_cred_exs(env.profile, [record.cred_ex_id])
+    assert env.client.revokes == [[0]] and env.client.tree == [0]
 
 
 async def test_revoke_active_by_cred_ex_id(env: Env) -> None:

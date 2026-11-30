@@ -10,7 +10,7 @@ from acapy_agent.core.profile import Profile
 
 from did_kanon.v2_0.errors import KanonContractError, KanonError, KanonNotFound, KanonWriteRejected
 from did_kanon.v2_0.revocation.encoding import MAX_INSERT, MAX_REVOKE
-from did_kanon.v2_0.revocation.records import KanonLeafRecord, LeafState
+from did_kanon.v2_0.revocation.records import KanonLeafRecord
 
 if TYPE_CHECKING:
     from did_kanon.v2_0.service import KanonService
@@ -117,12 +117,11 @@ class KanonLeafBatcher:
                 if err.error_name != "DuplicateLeaf" or err.revert is None:
                     raise
                 leaf, index = (int(a) for a in err.revert.args)
-                record = pending.pop(leaf)
-                live = await client.leaf_at(cred_def_id, index) == leaf
-                await self._settle(profile, cred_def_id, record, index, "active" if live else "revoked", None)
+                # Never read leafAt here: an unpinned read can lag the node that reverted and see a live leaf as 0.
+                await self._settle(profile, cred_def_id, pending.pop(leaf), index, None)
                 continue
             for leaf, record in pending.items():
-                await self._settle(profile, cred_def_id, record, indices[leaf], "active", tx.tx_hash)
+                await self._settle(profile, cred_def_id, record, indices[leaf], tx.tx_hash)
             pending = {}
 
     async def _mark_unconfirmed(
@@ -213,22 +212,21 @@ class KanonLeafBatcher:
         cred_def_id: str,
         record: KanonLeafRecord,
         index: int,
-        state: LeafState,
         tx_hash: Optional[str],
     ) -> None:
         """Store where a leaf landed. Never turns a revoked record active: a revoke that raced the insert
-        (another process, or a revoke while the receipt was outstanding) gets the new index revoked now."""
+        (another process, or a revoke while the receipt was outstanding) gets the new index revoked now.
+        A revoke of a leaf that is already zero is a no-op on chain."""
         async with profile.session() as session:
             fresh = await KanonLeafRecord.retrieve(session, record.cred_ex_id) or record
         if tx_hash:
             fresh.txs.append(tx_hash)
         fresh.index, fresh.insert_unconfirmed = index, False
-        if fresh.state != "revoked" or state == "revoked":
-            fresh.state, fresh.error = state, None
+        if fresh.state != "revoked":
+            fresh.state, fresh.error = "active", None
             async with profile.session() as session:
                 await fresh.save(session)
-            if state == "active":
-                await emit(profile, "registered", {"cred_ex_id": fresh.cred_ex_id, "index": index, "tx": tx_hash})
+            await emit(profile, "registered", {"cred_ex_id": fresh.cred_ex_id, "index": index, "tx": tx_hash})
             return
         fresh.error = "the leaf landed after the revoke, revoking it"
         async with profile.session() as session:
