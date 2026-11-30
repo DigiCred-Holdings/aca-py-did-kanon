@@ -531,3 +531,48 @@ async def test_cli3_attr_names_read_failure_blocks_issue(env: Env, monkeypatch: 
     monkeypatch.setattr(env.client, "cred_def_attr_names", healthy)
     await manager.issue_credential(record)
     assert (await env.record(record.cred_ex_id)).state == "queued"
+
+
+def slow_inserts(env: Env, seconds: float) -> None:
+    original = env.client.insert_leaves
+
+    async def slow(signer: Any, cred_def_id: str, leaves: list[int]) -> Any:
+        await asyncio.sleep(seconds)
+        return await original(signer, cred_def_id, leaves)
+
+    env.client.insert_leaves = slow  # type: ignore[method-assign]
+
+
+SECOND = {**HOLDER["values"], "gpa": {"raw": "351", "encoded": "351"}}
+
+
+async def test_issuance_does_not_wait_for_an_in_flight_insert(env: Env) -> None:
+    await issued(env)
+    slow_inserts(env, 1.0)
+    flush = asyncio.create_task(env.batcher.flush(env.profile, CRED_DEF))
+    await asyncio.sleep(0.05)
+    started = asyncio.get_running_loop().time()
+    second = await issued(env, SECOND)
+    assert asyncio.get_running_loop().time() - started < 0.5
+    assert (await env.record(second.cred_ex_id)).state == "queued"
+    assert await flush == 0
+
+
+async def test_a_revoke_while_the_insert_is_in_flight_zeroes_the_leaf(env: Env) -> None:
+    record = await issued(env)
+    slow_inserts(env, 0.3)
+    flush = asyncio.create_task(env.batcher.flush(env.profile, CRED_DEF))
+    await asyncio.sleep(0.05)
+    assert (await env.record(record.cred_ex_id)).insert_unconfirmed is True
+    (out,) = await env.batcher.revoke_cred_exs(env.profile, [record.cred_ex_id])
+    await flush
+    rec = await env.record(record.cred_ex_id)
+    assert (out.state, rec.state, rec.index) == ("revoked", "revoked", 0)
+    assert env.client.tree == [0] and env.client.revokes == [[0]]
+
+
+async def test_two_flushes_of_one_cred_def_never_send_the_same_batch(env: Env) -> None:
+    await issued(env)
+    slow_inserts(env, 0.2)
+    assert sorted(await asyncio.gather(*(env.batcher.flush(env.profile, CRED_DEF) for _ in range(2)))) == [0, 0]
+    assert env.client.inserts == [[int(HOLDER["leaf"])]]

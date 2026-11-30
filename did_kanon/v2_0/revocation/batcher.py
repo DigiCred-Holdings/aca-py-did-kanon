@@ -38,6 +38,7 @@ class KanonLeafBatcher:
         self._wake: dict[Key, asyncio.Event] = {}
         self._pending: dict[Key, int] = {}
         self._tasks: dict[Key, asyncio.Task[None]] = {}
+        self._flushing: dict[Key, asyncio.Lock] = {}
 
     def lock(self, profile: Profile, cred_def_id: str) -> asyncio.Lock:
         return self._locks.setdefault((profile.name, cred_def_id), asyncio.Lock())
@@ -81,30 +82,36 @@ class KanonLeafBatcher:
             self._tasks.pop(key, None)
 
     async def flush(self, profile: Profile, cred_def_id: str) -> int:
-        """Insert up to MAX_INSERT queued leaves. Returns how many stay queued.
+        """Insert up to MAX_INSERT queued leaves. Returns how many stay queued, counting at most one past the batch.
 
-        Each record is flagged insert_unconfirmed before the insert is sent, so a crash, a cancel or an error
-        at any point after the send leaves it for revoke_cred_exs to find on chain (REVOCATION.md section 5).
+        Each record is flagged insert_unconfirmed under the cred def lock before the insert is sent, so a crash,
+        a cancel or an error after the send, and a revoke while the insert is in flight, find it on chain
+        (REVOCATION.md section 5). The lock is not held across the send and receipt wait, so issuance and revokes
+        of this cred def do not queue behind it. Only one flush per cred def runs at a time.
         """
-        async with self.lock(profile, cred_def_id):
-            async with profile.session() as session:
-                queued = await KanonLeafRecord.query(session, cred_def_id=cred_def_id, state="queued")
-            if not queued:
-                return 0
-            head = queued[:MAX_INSERT]
-            batch, newly_flagged = await self._mark_unconfirmed(profile, head)
+        key = (profile.name, cred_def_id)
+        async with self._flushing.setdefault(key, asyncio.Lock()):
+            async with self.lock(profile, cred_def_id):
+                async with profile.session() as session:
+                    queued = await KanonLeafRecord.query(
+                        session, limit=MAX_INSERT + 1, cred_def_id=cred_def_id, state="queued"
+                    )
+                head = queued[:MAX_INSERT]
+                batch, newly_flagged = await self._mark_unconfirmed(profile, head)
+            rest = len(queued) - len(head)
             if not batch:
-                return len(queued) - len(head)
+                return rest
             try:
                 await self._insert(profile, cred_def_id, batch)
             except Exception as err:
                 LOGGER.warning("did:kanon: insertLeaves for %s failed, retrying later: %s", cred_def_id, err)
-                if isinstance(err, (KanonContractError, KanonWriteRejected)):
-                    # Refused before the send or reverted on chain, so these leaves are not on chain.
-                    await self._unflag(profile, newly_flagged)
-                await self._note_failure(profile, batch, f"leaf insert failed, retrying: {err}")
-                return len(queued)
-            return len(queued) - len(head)
+                async with self.lock(profile, cred_def_id):
+                    if isinstance(err, (KanonContractError, KanonWriteRejected)):
+                        # Refused before the send or reverted on chain, so these leaves are not on chain.
+                        await self._unflag(profile, newly_flagged)
+                    await self._note_failure(profile, batch, f"leaf insert failed, retrying: {err}")
+                return len(batch) + rest
+            return rest
 
     async def _insert(self, profile: Profile, cred_def_id: str, batch: Sequence[KanonLeafRecord]) -> None:
         client = self._service.client
@@ -222,8 +229,16 @@ class KanonLeafBatcher:
         """Store where a leaf landed. Never turns a revoked record active: a revoke that raced the insert
         (another process, or a revoke while the receipt was outstanding) gets the new index revoked now.
         A revoke of a leaf that is already zero is a no-op on chain."""
+        async with self.lock(profile, cred_def_id):
+            await self._settle_locked(profile, cred_def_id, record, index, tx_hash)
+
+    async def _settle_locked(
+        self, profile: Profile, cred_def_id: str, record: KanonLeafRecord, index: int, tx_hash: Optional[str]
+    ) -> None:
         async with profile.session() as session:
             fresh = await KanonLeafRecord.retrieve(session, record.cred_ex_id) or record
+        if fresh.state == "revoked" and fresh.index == index and not fresh.insert_unconfirmed:
+            return
         if tx_hash:
             fresh.txs.append(tx_hash)
         fresh.index, fresh.insert_unconfirmed = index, False

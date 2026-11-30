@@ -60,6 +60,10 @@ class KanonLeafRecord:
             return None
 
     @classmethod
-    async def query(cls, session: ProfileSession, **tags: str) -> list["KanonLeafRecord"]:
-        found = await session.inject(BaseStorage).find_all_records(RECORD_TYPE, tags)
+    async def query(cls, session: ProfileSession, limit: Optional[int] = None, **tags: str) -> list["KanonLeafRecord"]:
+        storage = session.inject(BaseStorage)
+        if limit is None:
+            found = await storage.find_all_records(RECORD_TYPE, tags)
+        else:
+            found = await storage.find_paginated_records(RECORD_TYPE, tags, limit=limit)
         return [cls._load(r) for r in found]
