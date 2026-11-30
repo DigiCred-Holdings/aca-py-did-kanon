@@ -570,16 +570,27 @@ def slow_inserts(env: Env, seconds: float) -> None:
 SECOND = {**HOLDER["values"], "gpa": {"raw": "351", "encoded": "351"}}
 
 
-async def test_issuance_does_not_wait_for_an_in_flight_insert(env: Env) -> None:
-    await issued(env)
-    slow_inserts(env, 1.0)
-    flush = asyncio.create_task(env.batcher.flush(env.profile, CRED_DEF))
-    await asyncio.sleep(0.05)
+async def test_a_leaf_queued_during_an_in_flight_insert_waits_for_nothing_and_still_lands(env: Env) -> None:
+    batcher = KanonLeafBatcher(env.service, interval_s=0.05)  # type: ignore[arg-type]
+    env.listener = KanonRevocationListener(env.service, batcher)  # type: ignore[arg-type]
+    first = await issued(env)
+    slow_inserts(env, 0.4)
+    for _ in range(50):
+        if (await env.record(first.cred_ex_id)).insert_unconfirmed:
+            break
+        await asyncio.sleep(0.01)
     started = asyncio.get_running_loop().time()
     second = await issued(env, SECOND)
-    assert asyncio.get_running_loop().time() - started < 0.5
-    assert (await env.record(second.cred_ex_id)).state == "queued"
-    assert await flush == 0
+    assert asyncio.get_running_loop().time() - started < 0.2
+    assert (await env.record(second.cred_ex_id)).state == "queued" and env.client.inserts == []
+    for _ in range(100):
+        if (await env.record(second.cred_ex_id)).state == "active" and not batcher._tasks:
+            break
+        await asyncio.sleep(0.02)
+    a, b = await env.record(first.cred_ex_id), await env.record(second.cred_ex_id)
+    assert (a.state, b.state) == ("active", "active") and len(env.client.inserts) == 2
+    assert not batcher._tasks
+    await batcher.close()
 
 
 async def test_a_revoke_while_the_insert_is_in_flight_zeroes_the_leaf(env: Env) -> None:

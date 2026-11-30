@@ -84,7 +84,8 @@ class KanonLeafBatcher:
                 except Exception:
                     LOGGER.exception("did:kanon: flush for %s failed", cred_def_id)
                     left, failed = 1, True
-                if left == 0 and not failed:
+                # `left` is counted before the unlocked insert, so a leaf queued during it shows only in _pending.
+                if left == 0 and not failed and self._pending[key] == 0:
                     return
                 backing_off = failed
                 delay = min(delay * 2, MAX_BACKOFF_S) if failed else self._interval_s
