@@ -9,14 +9,25 @@ from typing import Any, Optional
 
 import pytest
 from acapy_agent.core.event_bus import Event, EventBus
+from acapy_agent.core.oob_processor import OobMessageProcessor
 from acapy_agent.core.profile import Profile
+from acapy_agent.messaging.request_context import RequestContext
+from acapy_agent.messaging.responder import MockResponder
 from acapy_agent.protocols.issue_credential.v2_0.formats.anoncreds.handler import AnonCredsCredFormatHandler
-from acapy_agent.protocols.issue_credential.v2_0.manager import V20CredManager
+from acapy_agent.protocols.issue_credential.v2_0.handlers.cred_request_handler import V20CredRequestHandler
+from acapy_agent.protocols.issue_credential.v2_0.manager import V20CredManager, V20CredManagerError
 from acapy_agent.protocols.issue_credential.v2_0.message_types import CRED_20_ISSUE, CRED_20_OFFER, CRED_20_REQUEST
 from acapy_agent.protocols.issue_credential.v2_0.messages.cred_issue import V20CredIssue
 from acapy_agent.protocols.issue_credential.v2_0.messages.cred_offer import V20CredOffer
+from acapy_agent.protocols.issue_credential.v2_0.messages.cred_problem_report import (
+    ProblemReportReason,
+    V20CredProblemReport,
+)
 from acapy_agent.protocols.issue_credential.v2_0.messages.cred_request import V20CredRequest
 from acapy_agent.protocols.issue_credential.v2_0.models.cred_ex_record import V20CredExRecord
+from acapy_agent.storage.base import BaseStorage
+from acapy_agent.tests import mock
+from acapy_agent.transport.inbound.receipt import MessageReceipt
 from acapy_agent.utils.testing import create_test_profile
 
 from did_kanon.v2_0.errors import ContractRevert, KanonContractError, KanonInternalError, KanonWriteRejected
@@ -490,6 +501,7 @@ async def test_issuer_hooks_wrap_the_manager(env: Env, monkeypatch: pytest.Monke
 
 def hooked_manager(env: Env, monkeypatch: pytest.MonkeyPatch, record: V20CredExRecord) -> tuple[V20CredManager, list[int]]:
     issued_calls: list[int] = []
+    monkeypatch.setattr(listener_module, "PREPARE_RETRY_DELAYS_S", (0, 0))
 
     async def receive(self: Any, *args: Any, **kwargs: Any) -> V20CredExRecord:
         return record
@@ -514,7 +526,7 @@ async def test_cli3_rpc_down_blocks_issue_until_the_chain_answers(env: Env, monk
 
     monkeypatch.setattr(env.client, "revocation_of", down)
     assert await manager.receive_request(None, None, None) is record  # type: ignore[arg-type]
-    with pytest.raises(KanonInternalError):
+    with pytest.raises(V20CredManagerError, match="pre-issue check failed: rpc down"):
         await manager.issue_credential(record)
     await settle_events()
     assert issued_calls == []
@@ -536,7 +548,7 @@ async def test_cli3_attr_names_read_failure_blocks_issue(env: Env, monkeypatch: 
 
     assert await manager.receive_request(None, None, None) is record  # type: ignore[arg-type]
     monkeypatch.setattr(env.client, "cred_def_attr_names", down)
-    with pytest.raises(KanonInternalError):
+    with pytest.raises(V20CredManagerError):
         await manager.issue_credential(record)
     assert issued_calls == [] and (await env.record(record.cred_ex_id)).state == "committed"
 
@@ -695,3 +707,54 @@ async def test_issuance_is_refused_once_the_registry_and_its_backlog_are_full(en
     with pytest.raises(KanonWriteRejected, match="registry full"):
         await env.listener.prepare_issue(env.profile, third)
     assert (await env.record(third.cred_ex_id)).attr_names is None
+
+
+async def test_an_rpc_blip_before_issue_is_retried(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    record = exchange(env.profile, HOLDER["entropy"], values=HOLDER["values"])
+    manager, issued_calls = hooked_manager(env, monkeypatch, record)
+    healthy = env.client.revocation_of
+    failures = [KanonInternalError("rpc down"), KanonInternalError("rpc down")]
+
+    async def flaky(cred_def_id: str) -> Optional[str]:
+        if failures:
+            raise failures.pop()
+        return await healthy(cred_def_id)
+
+    monkeypatch.setattr(env.client, "revocation_of", flaky)
+    assert await manager.issue_credential(record) == (record, "message")
+    assert issued_calls == [1] and (await env.record(record.cred_ex_id)).state == "queued"
+
+
+async def test_auto_issue_abandons_the_exchange_with_a_problem_report_when_the_chain_is_down(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    record = exchange(env.profile, HOLDER["entropy"], values=HOLDER["values"])
+    record.auto_issue, record._new_with_id = True, True
+    async with env.profile.session() as session:
+        await record.save(session)
+    _manager, issued_calls = hooked_manager(env, monkeypatch, record)
+
+    async def down(cred_def_id: str) -> Optional[str]:
+        raise KanonInternalError("rpc down")
+
+    monkeypatch.setattr(env.client, "revocation_of", down)
+    context = RequestContext.test_context(env.profile)
+    context.message_receipt = MessageReceipt()
+    context.connection_record = mock.MagicMock()
+    context.connection_ready = True
+    context.message = V20CredRequest()
+    oob = mock.MagicMock(OobMessageProcessor, autospec=True)
+    oob.find_oob_record_for_inbound_message = mock.CoroutineMock(return_value=None)
+    context.injector.bind_instance(OobMessageProcessor, oob)
+    responder = MockResponder()
+    await V20CredRequestHandler().handle(context, responder)
+
+    assert issued_calls == []
+    async with env.profile.session() as session:
+        raw = await session.inject(BaseStorage).get_record(V20CredExRecord.RECORD_TYPE, record.cred_ex_id)
+    stored = json.loads(raw.value)
+    assert stored["state"] == V20CredExRecord.STATE_ABANDONED
+    assert "pre-issue check failed: rpc down" in stored["error_msg"]
+    ((message, _target),) = responder.messages
+    assert isinstance(message, V20CredProblemReport)
+    assert message.description["code"] == ProblemReportReason.ISSUANCE_ABANDONED.value

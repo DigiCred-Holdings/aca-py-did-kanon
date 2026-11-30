@@ -5,6 +5,7 @@ import json
 from typing import Any, Optional, cast
 
 import pytest
+from acapy_agent.protocols.issue_credential.v2_0.manager import V20CredManagerError
 from acapy_agent.protocols.issue_credential.v2_0.models.cred_ex_record import V20CredExRecord
 from acapy_agent.storage.error import StorageNotFoundError
 from web3.exceptions import Web3RPCError
@@ -241,7 +242,7 @@ async def test_f46_a_request_naming_another_cred_def_is_refused(env: Env, monkey
     record = exchange(env.profile, HOLDER["entropy"], values=HOLDER["values"], requested=forged)
     manager, issued_calls = hooked_manager(env, monkeypatch, record)
     await manager.receive_request(None, None, None)  # type: ignore[arg-type]
-    with pytest.raises(KanonWriteRejected):
+    with pytest.raises(V20CredManagerError, match="credential request names cred def"):
         await manager.issue_credential(record)
     await settle_events()
     assert issued_calls == []

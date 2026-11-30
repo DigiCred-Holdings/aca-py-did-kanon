@@ -6,13 +6,15 @@ tests/v2/unit/revocation/test_request_received_payload.py). The listener takes t
 that V20CredManager.receive_request and issue_credential return instead, before the credential goes
 out, which also never depends on the record still being stored when auto-remove is on.
 
-Every chain read happens before the original issue_credential runs (`prepare_issue`). A read that fails
-there blocks issuance with the exchange still at request-received, so the issuer can retry. Nothing after
-the credential is built needs the chain, so a credential never goes out without its leaf record.
+Every chain read happens before the original issue_credential runs (`prepare_issue`). A read that still fails
+after a few short retries blocks issuance with a V20CredManagerError, so ACA-Py abandons the exchange with the
+reason and sends the holder a problem report. Nothing after the credential is built needs the chain, so a
+credential never goes out without its leaf record.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Optional
 
@@ -43,6 +45,7 @@ LOGGER = logging.getLogger(__name__)
 _PATCH_FLAG = "_kanon_knr2"
 # A queued backlog can only fill a registry that is nearly full, so the backlog is counted only then.
 _BACKLOG_WINDOW = 1 << 16
+PREPARE_RETRY_DELAYS_S = (1.0, 2.0)
 
 
 def _attachment(message: Any) -> Optional[dict[str, Any]]:
@@ -212,8 +215,20 @@ async def _guarded(step: str, call: Awaitable[None]) -> None:
         LOGGER.exception("did:kanon: KNR-2 %s failed, issuance continues without a Kanon leaf", step)
 
 
+async def _prepare_with_retries(listener: KanonRevocationListener, profile: Profile, record: V20CredExRecord) -> None:
+    """Retries a failed chain read a few times, so a short RPC blip does not abandon the exchange."""
+    for delay in PREPARE_RETRY_DELAYS_S:
+        try:
+            await listener.prepare_issue(profile, record)
+            return
+        except KanonInternalError as err:
+            LOGGER.info("did:kanon: KNR-2 pre-issue read for %s failed, retrying: %s", record.cred_ex_id, err.message)
+        await asyncio.sleep(delay)
+    await listener.prepare_issue(profile, record)
+
+
 def install_issuer_hooks(listener_of: Callable[[Profile], Optional[KanonRevocationListener]]) -> None:
-    from acapy_agent.protocols.issue_credential.v2_0.manager import V20CredManager
+    from acapy_agent.protocols.issue_credential.v2_0.manager import V20CredManager, V20CredManagerError
 
     if getattr(V20CredManager.receive_request, _PATCH_FLAG, False):
         return
@@ -234,7 +249,7 @@ def install_issuer_hooks(listener_of: Callable[[Profile], Optional[KanonRevocati
         if listener is not None and isinstance(record, V20CredExRecord):
             await _guarded("resume", listener.ensure_resumed(self.profile))
             try:
-                await listener.prepare_issue(self.profile, record)
+                await _prepare_with_retries(listener, self.profile, record)
             except Exception as err:
                 # Only a did:kanon exchange reaches code that can raise, and its credential must not go out
                 # without a leaf record, whatever the error type.
@@ -243,9 +258,9 @@ def install_issuer_hooks(listener_of: Callable[[Profile], Optional[KanonRevocati
                     "did:kanon: KNR-2 pre-issue check failed, credential %s not issued: %s", record.cred_ex_id, failure.message
                 )
                 await emit(self.profile, "failed", {"cred_ex_id": record.cred_ex_id, "error": failure.message})
-                if failure is err:
-                    raise
-                raise failure from err
+                # The ACA-Py request handler and the issue route catch this error type only: they store the
+                # exchange abandoned with the reason and send the holder an issuance-abandoned problem report.
+                raise V20CredManagerError(f"did:kanon pre-issue check failed: {failure.message}") from err
         result = await original_issue(self, *args, **kwargs)
         if listener is not None:
             await _guarded("credential-issued", listener.on_credential_issued(self.profile, result[0]))
