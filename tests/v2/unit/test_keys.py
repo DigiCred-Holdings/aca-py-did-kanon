@@ -306,3 +306,35 @@ async def test_put_key_import_needs_replace_to_overwrite(backend: str) -> None:
     assert body(replaced)["address"] == address_of(KEY) == await provider.get_address("wallet-1")
     retried = await routes.put_key(FakeRequest(context, {"private_key": KEY}))
     assert retried.status == 200 and body(retried)["address"] == address_of(KEY)
+
+
+async def test_aws_replace_never_leaves_the_old_address_tag_on_a_new_key() -> None:
+    fake = FakeSecrets()
+    p = AwsSecretsManagerKeyProvider(prefix="kanon/operator/", client=fake)
+    old = await p.create_key("wallet-1")
+    healthy_tag = fake.tag_resource
+
+    def tag_denied(SecretId: str, Tags: list[dict[str, str]]) -> None:
+        err = Exception("denied")
+        err.response = {"Error": {"Code": "AccessDeniedException"}}  # type: ignore[attr-defined]
+        raise err
+
+    fake.tag_resource = tag_denied  # type: ignore[method-assign]
+    with pytest.raises(KanonKeyError, match="not replaced"):
+        await p.set_key("wallet-1", KEY, replace=True)
+    assert fake.puts == 0 and await p.get_address("wallet-1") == old
+    assert address_of(await p.get_private_key("wallet-1")) == old
+
+    fake.tag_resource = healthy_tag  # type: ignore[method-assign]
+
+    def put_fails(SecretId: str, SecretString: str) -> None:
+        raise RuntimeError("throttled")
+
+    fake.put_secret_value = put_fails  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError):
+        await p.set_key("wallet-1", KEY, replace=True)
+    assert await p.get_address("wallet-1") == old
+
+    del fake.put_secret_value
+    assert await p.set_key("wallet-1", KEY, replace=True) == address_of(KEY)
+    assert await p.get_address("wallet-1") == address_of(KEY) == address_of(await p.get_private_key("wallet-1"))

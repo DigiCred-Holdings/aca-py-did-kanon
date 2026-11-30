@@ -160,6 +160,26 @@ class AwsSecretsManagerKeyProvider:
         except Exception:
             LOGGER.warning("did:kanon: address tag write failed for %s", name)
 
+    def _replace(self, name: str, key: str, address: str, tenant_ref: str) -> None:
+        """get_address trusts the tag, so it is moved before the key and a failed tag write leaves the old key."""
+        c = self._c()
+        try:
+            previous: Optional[str] = address_of(str(c.get_secret_value(SecretId=name)["SecretString"]))
+        except Exception:
+            previous = None
+        try:
+            c.tag_resource(SecretId=name, Tags=[{"Key": _ADDRESS_TAG, "Value": address}])
+        except Exception as err:
+            raise KanonKeyError(
+                f"the key of tenant {tenant_ref} was not replaced: its address tag could not be written ({_error_code(err)})"
+            ) from None
+        try:
+            c.put_secret_value(SecretId=name, SecretString=key)
+        except Exception:
+            if previous:
+                self._tag_address(name, previous)
+            raise
+
     async def get_private_key(self, tenant_ref: Optional[str]) -> str:
         name = self._name(tenant_ref)
 
@@ -244,7 +264,8 @@ class AwsSecretsManagerKeyProvider:
                     if _same_key(stored, address):
                         return
                     raise _key_exists(tenant_ref) from None
-                c.put_secret_value(SecretId=name, SecretString=key)
+                self._replace(name, key, address, tenant_ref)
+                return
             self._tag_address(name, address)
 
         await asyncio.to_thread(_store)
