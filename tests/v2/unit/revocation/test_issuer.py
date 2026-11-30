@@ -19,7 +19,7 @@ from acapy_agent.protocols.issue_credential.v2_0.messages.cred_request import V2
 from acapy_agent.protocols.issue_credential.v2_0.models.cred_ex_record import V20CredExRecord
 from acapy_agent.utils.testing import create_test_profile
 
-from did_kanon.v2_0.errors import ContractRevert, KanonContractError, KanonInternalError
+from did_kanon.v2_0.errors import ContractRevert, KanonContractError, KanonInternalError, KanonWriteRejected
 from did_kanon.v2_0.revocation import batcher as batcher_module
 from did_kanon.v2_0.revocation import listener as listener_module
 from did_kanon.v2_0.revocation.batcher import BLOCKED, REGISTRY_FULL, KanonLeafBatcher
@@ -46,6 +46,7 @@ class FakeClient:
         self.lose_next_receipt = False
         self.fail_next_insert: Optional[Exception] = None
         self.capacity: Optional[int] = None
+        self.next_index: Optional[int] = None
         self.statuses = {"issuerOrg": "APPROVED", "did": "APPROVED", "credDef": "APPROVED"}
 
     async def revocation_of(self, cred_def_id: str) -> Optional[str]:
@@ -73,6 +74,9 @@ class FakeClient:
             self.lose_next_receipt = False
             raise KanonInternalError("transaction not mined in time")
         return Tx(len(self.inserts)), indices
+
+    async def registry_of(self, cred_def_id: str) -> dict[str, Any]:
+        return {"nextIndex": len(self.tree) if self.next_index is None else self.next_index}
 
     async def cred_def_authorization(self, cred_def_id: str) -> dict[str, Any]:
         return {"authorization": dict(self.statuses)}
@@ -680,3 +684,14 @@ async def test_an_rpc_error_on_insert_is_transient_and_a_refusal_is_not(env: Env
     rec = await env.record(record.cred_ex_id)
     assert (rec.state, rec.error_kind) == ("queued", "refused")
     assert rec.error and rec.error.startswith("leaf insert refused")
+
+
+async def test_issuance_is_refused_once_the_registry_and_its_backlog_are_full(env: Env) -> None:
+    await issued(env)
+    env.client.next_index = batcher_module.CAPACITY - 2
+    second = await issued(env, SECOND)
+    assert (await env.record(second.cred_ex_id)).state == "queued"
+    third = await committed(env, {**HOLDER["values"], "gpa": {"raw": "352", "encoded": "352"}})
+    with pytest.raises(KanonWriteRejected, match="registry full"):
+        await env.listener.prepare_issue(env.profile, third)
+    assert (await env.record(third.cred_ex_id)).attr_names is None

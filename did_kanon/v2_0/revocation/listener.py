@@ -24,7 +24,7 @@ from acapy_agent.storage.error import StorageNotFoundError
 
 from did_kanon.v2_0.errors import KanonError, KanonInternalError, KanonWriteRejected
 from did_kanon.v2_0.identifiers import parse_object_id, uuid_to_bytes16
-from did_kanon.v2_0.revocation.batcher import KanonLeafBatcher, emit
+from did_kanon.v2_0.revocation.batcher import CAPACITY, REGISTRY_FULL, KanonLeafBatcher, emit
 from did_kanon.v2_0.revocation.encoding import (
     KanonUnbindable,
     attribute_felts,
@@ -41,6 +41,8 @@ if TYPE_CHECKING:
 LOGGER = logging.getLogger(__name__)
 
 _PATCH_FLAG = "_kanon_knr2"
+# A queued backlog can only fill a registry that is nearly full, so the backlog is counted only then.
+_BACKLOG_WINDOW = 1 << 16
 
 
 def _attachment(message: Any) -> Optional[dict[str, Any]]:
@@ -127,9 +129,18 @@ class KanonRevocationListener:
         leaf_record = await self._capture(profile, record)
         if leaf_record is None or leaf_record.state != "committed" or leaf_record.attr_names is not None:
             return
+        await self._check_room(profile, leaf_record.cred_def_id)
         leaf_record.attr_names = list(await self._service.client.cred_def_attr_names(leaf_record.cred_def_id))
         async with profile.session() as session:
             await leaf_record.save(session)
+
+    async def _check_room(self, profile: Profile, cred_def_id: str) -> None:
+        room = CAPACITY - int((await self._service.client.registry_of(cred_def_id))["nextIndex"])
+        if 0 < room <= _BACKLOG_WINDOW:
+            async with profile.session() as session:
+                room -= len(await KanonLeafRecord.query(session, limit=room, cred_def_id=cred_def_id, state="queued"))
+        if room <= 0:
+            raise KanonWriteRejected(REGISTRY_FULL)
 
     async def _capture(self, profile: Profile, record: V20CredExRecord) -> Optional[KanonLeafRecord]:
         request = _attachment(record.cred_request)
