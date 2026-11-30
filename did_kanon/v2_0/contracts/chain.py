@@ -371,7 +371,8 @@ class KanonChain:
     ) -> None:
         async def replay(w3: AsyncWeb3[Any]) -> None:
             c = w3.eth.contract(address=AsyncWeb3.to_checksum_address(address), abi=load_abi(contract))
-            await getattr(c.functions, fn)(*args).call({"from": account.address}, block_identifier=block - 1)
+            # At the receipt block, so a tx earlier in the same block that caused the revert is part of the state.
+            await getattr(c.functions, fn)(*args).call({"from": account.address}, block_identifier=block)
 
         try:
             await self._with_failover(replay)

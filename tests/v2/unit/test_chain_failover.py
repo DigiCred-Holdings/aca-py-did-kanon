@@ -6,13 +6,15 @@ from typing import Any, AsyncIterator, Callable, Optional
 
 import pytest
 from aiohttp import ClientConnectionError, web
+from eth_abi.abi import encode as abi_encode
 from eth_account import Account
+from eth_utils.crypto import keccak
 
 from did_kanon.v2_0.client import KanonClient
 from did_kanon.v2_0.config import KanonV2Config
 from did_kanon.v2_0.contracts import chain as chain_module
 from did_kanon.v2_0.contracts.chain import Head, KanonChain
-from did_kanon.v2_0.errors import KanonInternalError
+from did_kanon.v2_0.errors import KanonContractError, KanonInternalError
 from tests.v2.unit.test_chain import QBFT_EXTRA_DATA
 
 CHAIN_ID = 55056
@@ -311,3 +313,38 @@ def test_providers_do_not_retry_on_their_own() -> None:
     provider = chain._endpoints[0].w3.provider
     assert provider.exception_retry_configuration is None
     assert provider._request_kwargs["timeout"].total == 7
+
+
+class SameBlockRevertNode(WriteNode):
+    """The tx is mined with status 0 in block 42 because an earlier tx in that block inserted the same leaf."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.replayed_at: list[str] = []
+
+    def __call__(self, method: str, params: Any) -> Any:
+        if method == "eth_getTransactionReceipt":
+            r = receipt(self.sent[-1])
+            r["status"] = "0x0"
+            return ok(r)
+        if method == "eth_call":
+            self.replayed_at.append(params[1])
+            if params[1] != hex(42):
+                return ok("0x")
+            selector = keccak(text="DuplicateLeaf(uint256,uint32)")[:4]
+            data = "0x" + (selector + abi_encode(["uint256", "uint32"], [5, 7])).hex()
+            return {"jsonrpc": "2.0", "id": 1, "error": {"code": 3, "message": "execution reverted", "data": data}}
+        return super().__call__(method, params)
+
+
+async def test_a_same_block_revert_is_decoded_at_the_receipt_block() -> None:
+    chain = make_chain(("http://127.0.0.1:1",))
+    node = SameBlockRevertNode()
+    serve(chain, node)
+    with pytest.raises(KanonContractError) as caught:
+        await chain.write(
+            Account.from_key(KEY), "KanonRevocationRegistry", ADDRESS, "insertLeaves", b"\x01" * 16, b"\x02" * 16, [5]
+        )
+    assert node.replayed_at == [hex(42)]
+    assert caught.value.error_name == "DuplicateLeaf" and caught.value.revert is not None
+    assert caught.value.revert.args == (5, 7)
