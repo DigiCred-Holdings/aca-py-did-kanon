@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import uuid
 from dataclasses import dataclass
-from typing import Any, Optional, Sequence
+from typing import Any, Awaitable, Optional, Sequence
 
 from eth_account.signers.local import LocalAccount
 from eth_utils.crypto import keccak
@@ -23,6 +23,7 @@ from did_kanon.v2_0.errors import (
     KanonInternalError,
     KanonInvalidId,
     KanonNotFound,
+    KanonTxUnconfirmed,
     KanonWriteRejected,
 )
 from did_kanon.v2_0.identifiers import (
@@ -421,18 +422,22 @@ class KanonClient:
     ) -> tuple[str, TxResult]:
         c = await self._vdr_for_write()
         schema_uuid = new_uuid()
-        tx = await self._chain.write(
-            signer.account,
-            "KanonSchemaRegistry",
-            c.schema_registry,
-            "registerOrgSchema",
-            uuid_to_bytes16(signer.org_uuid),
-            uuid_to_bytes16(schema_uuid),
-            name,
-            version,
-            list(attr_names),
+        schema_id = build_object_id(signer.org_did, "SCHEMA", schema_uuid)
+        tx = await self._registered(
+            schema_id,
+            self._chain.write(
+                signer.account,
+                "KanonSchemaRegistry",
+                c.schema_registry,
+                "registerOrgSchema",
+                uuid_to_bytes16(signer.org_uuid),
+                uuid_to_bytes16(schema_uuid),
+                name,
+                version,
+                list(attr_names),
+            ),
         )
-        return build_object_id(signer.org_did, "SCHEMA", schema_uuid), tx
+        return schema_id, tx
 
     async def register_cred_def(
         self, signer: KanonSigner, schema_id: str, tag: str, value: dict[str, Any], revocable: bool = False
@@ -453,21 +458,39 @@ class KanonClient:
         c = await self._vdr_for_write()
         cred_def_uuid = new_uuid()
         rev_reg_uuid = new_uuid() if revocable else None
-        tx = await self._chain.write(
-            signer.account,
-            "KanonCredDefRegistry",
-            c.cred_def_registry,
-            "registerCredDef",
-            uuid_to_bytes16(signer.org_uuid),
-            uuid_to_bytes16(cred_def_uuid),
-            uuid_to_bytes16(schema.org_uuid),
-            uuid_to_bytes16(schema.object_uuid),
-            tag,
-            utf8_json(value),
-            uuid_to_bytes16(rev_reg_uuid) if rev_reg_uuid else ZERO_BYTES16,
+        cred_def_id = build_object_id(signer.org_did, "CLAIM_DEF", cred_def_uuid)
+        tx = await self._registered(
+            cred_def_id,
+            self._chain.write(
+                signer.account,
+                "KanonCredDefRegistry",
+                c.cred_def_registry,
+                "registerCredDef",
+                uuid_to_bytes16(signer.org_uuid),
+                uuid_to_bytes16(cred_def_uuid),
+                uuid_to_bytes16(schema.org_uuid),
+                uuid_to_bytes16(schema.object_uuid),
+                tag,
+                utf8_json(value),
+                uuid_to_bytes16(rev_reg_uuid) if rev_reg_uuid else ZERO_BYTES16,
+            ),
         )
         rev_reg_def_id = build_object_id(signer.org_did, "REV_REG_DEF", rev_reg_uuid) if rev_reg_uuid else None
-        return build_object_id(signer.org_did, "CLAIM_DEF", cred_def_uuid), rev_reg_def_id, tx
+        return cred_def_id, rev_reg_def_id, tx
+
+    async def _registered(self, object_id: str, write: Awaitable[TxResult]) -> TxResult:
+        """A fresh uuid is drawn per call, so a retry after a lost receipt would register a second object while
+        the first one stays on chain with no caller that knows it. Check the receipt once more before failing."""
+        try:
+            return await write
+        except KanonTxUnconfirmed as err:
+            tx = await self._chain.confirmed(err.tx_hash)
+            if tx is not None:
+                return tx
+            raise KanonTxUnconfirmed(
+                f"{object_id} may still be registered by tx {err.tx_hash}, check it before retrying: {err.message}",
+                err.tx_hash,
+            ) from err
 
     def _cred_def_args(self, signer: KanonSigner, cred_def_id: str) -> tuple[bytes, bytes]:
         p = _object(cred_def_id, "CLAIM_DEF")

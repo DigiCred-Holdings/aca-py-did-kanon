@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Optional
 
 import pytest
 from acapy_agent.anoncreds.base import AnonCredsRegistrationError, AnonCredsResolutionError
@@ -13,7 +13,7 @@ from did_kanon.v2_0.anoncreds.registry import KanonAnonCredsRegistry
 from did_kanon.v2_0.client import KanonSigner
 from did_kanon.v2_0.config import KanonV2Config
 from did_kanon.v2_0.contracts.chain import TxResult
-from did_kanon.v2_0.errors import KanonWriteRejected
+from did_kanon.v2_0.errors import KanonTxUnconfirmed, KanonWriteRejected
 from did_kanon.v2_0.identifiers import build_object_id
 from did_kanon.v2_0.service import KanonService
 
@@ -158,3 +158,31 @@ async def test_cl_accum_methods_are_not_supported(service: Any) -> None:
     ):
         with pytest.raises(AnonCredsRegistrationError, match="KANON_NONREV_V2"):
             await call
+
+
+@pytest.mark.parametrize("mined", [True, False])
+async def test_a_cred_def_whose_receipt_was_lost_is_confirmed_before_failing(
+    service: Any, monkeypatch: pytest.MonkeyPatch, mined: bool
+) -> None:
+    svc, rec = service
+    checked: list[str] = []
+
+    async def lost(account: Any, contract: str, address: str, fn: str, *args: Any) -> TxResult:
+        rec.calls.append((contract, fn, *args))
+        raise KanonTxUnconfirmed("not mined in time", "0x" + "ee" * 32)
+
+    async def confirmed(tx_hash: str) -> Optional[TxResult]:
+        checked.append(tx_hash)
+        return TX if mined else None
+
+    monkeypatch.setattr(svc.chain, "write", lost)
+    monkeypatch.setattr(svc.chain, "confirmed", confirmed)
+    signer = await svc.signer(None)
+    if mined:
+        cred_def_id, _rev, tx = await svc.client.register_cred_def(signer, SCHEMA_ID, "t", {"primary": {}})
+        assert tx is TX and cred_def_id.startswith(f"{DID}/anoncreds/v0/CLAIM_DEF/")
+    else:
+        with pytest.raises(KanonTxUnconfirmed, match="check it before retrying") as caught:
+            await svc.client.register_cred_def(signer, SCHEMA_ID, "t", {"primary": {}})
+        assert caught.value.tx_hash == "0x" + "ee" * 32 and "/anoncreds/v0/CLAIM_DEF/" in caught.value.message
+    assert len(rec.calls) == 1 and checked == ["0x" + "ee" * 32]

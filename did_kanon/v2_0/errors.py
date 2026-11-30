@@ -35,6 +35,14 @@ class KanonInternalError(KanonError):
     code = "internalError"
 
 
+class KanonTxUnconfirmed(KanonInternalError):
+    """A transaction was sent but its receipt could not be confirmed, so it may be on chain."""
+
+    def __init__(self, message: str, tx_hash: str) -> None:
+        super().__init__(message)
+        self.tx_hash = tx_hash
+
+
 class KanonWriteRejected(KanonError):
     """A write the client refused to send, before touching the chain."""
 

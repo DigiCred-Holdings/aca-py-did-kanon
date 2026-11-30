@@ -14,7 +14,7 @@ from did_kanon.v2_0.client import KanonClient
 from did_kanon.v2_0.config import KanonV2Config
 from did_kanon.v2_0.contracts import chain as chain_module
 from did_kanon.v2_0.contracts.chain import Head, KanonChain
-from did_kanon.v2_0.errors import KanonContractError, KanonInternalError
+from did_kanon.v2_0.errors import KanonContractError, KanonInternalError, KanonTxUnconfirmed
 from tests.v2.unit.test_chain import QBFT_EXTRA_DATA
 
 CHAIN_ID = 55056
@@ -430,3 +430,28 @@ async def test_without_write_urls_the_token_goes_to_rpc_urls(
     assert chain._write_endpoints is chain._endpoints
     tx = await write(chain)
     assert tx.block_number == 42 and all(auth == f"Bearer {WRITE_TOKEN}" for _, auth in calls)
+
+
+async def test_a_lost_receipt_is_reported_with_the_tx_hash(fast: None) -> None:
+    chain = make_chain(("http://127.0.0.1:1",), tx_timeout_seconds=1)
+    node = WriteNode(receipt_errors=10**6)
+    serve(chain, node)
+    with pytest.raises(KanonTxUnconfirmed) as caught:
+        await write(chain)
+    assert caught.value.tx_hash == node.sent[0]
+    node.receipt_errors = 0
+    tx = await chain.confirmed(caught.value.tx_hash)
+    assert tx is not None and tx.tx_hash == node.sent[0] and tx.block_number == 42
+
+
+async def test_a_refused_estimate_is_not_unconfirmed() -> None:
+    chain = make_chain(("http://127.0.0.1:1",))
+
+    def refuse(method: str, params: Any) -> Any:
+        if method == "eth_estimateGas":
+            return {"jsonrpc": "2.0", "id": 1, "error": {"code": 3, "message": "execution reverted", "data": "0x"}}
+        return WriteNode()(method, params)
+
+    serve(chain, refuse)
+    with pytest.raises(KanonContractError):
+        await write(chain)

@@ -28,6 +28,7 @@ from did_kanon.v2_0.errors import (
     KanonError,
     KanonInternalError,
     KanonNotFound,
+    KanonTxUnconfirmed,
     decode_revert,
 )
 
@@ -315,28 +316,48 @@ class KanonChain:
         return contracts
 
     async def write(self, account: LocalAccount, contract: str, address: str, fn: str, *args: Any) -> TxResult:
-        """Raises only KanonError. A KanonContractError means the tx is not on chain, any other may mean it is."""
+        """Raises only KanonError. A KanonContractError means the tx is not on chain. KanonTxUnconfirmed means it
+        was sent and may be on chain. Any other error was raised before the send."""
         try:
             async with _send_lock(account.address):
                 raw, tx_hash = await self._with_failover(
                     lambda w3: self._build_and_sign(w3, account, contract, address, fn, args), write=True
                 )
-                await self._with_failover(lambda w3: _send_raw(w3, raw), write=True)
-                receipt = await self._wait_receipt(tx_hash)
+                try:
+                    await self._with_failover(lambda w3: _send_raw(w3, raw), write=True)
+                    receipt = await self._wait_receipt(tx_hash)
+                except Exception as err:
+                    raise _unconfirmed(f"{contract}.{fn}", tx_hash, err) from err
             if receipt["status"] != 1:
                 await self._raise_replayed_revert(account, contract, address, fn, args, receipt["blockNumber"])
-            block_number = int(receipt["blockNumber"])
-            timestamp = await self.block_timestamp(block_number, write=True)
+            try:
+                return await self._tx_result(receipt)
+            except Exception as err:
+                raise _unconfirmed(f"{contract}.{fn}", tx_hash, err) from err
         except KanonError:
             raise
         except Exception as err:
             raise KanonInternalError(f"{contract}.{fn} failed: {type(err).__name__}: {err}") from err
+
+    async def _tx_result(self, receipt: Any) -> TxResult:
+        block_number = int(receipt["blockNumber"])
         return TxResult(
             tx_hash="0x" + bytes(receipt["transactionHash"]).hex(),
             block_number=block_number,
-            block_timestamp=timestamp,
+            block_timestamp=await self.block_timestamp(block_number, write=True),
             logs=tuple(receipt["logs"]),
         )
+
+    async def confirmed(self, tx_hash: str) -> Optional[TxResult]:
+        """The result of a mined, successful tx. None when it is not mined, reverted, or cannot be read now."""
+        try:
+            receipt = await self._with_failover(lambda w3: w3.eth.get_transaction_receipt(tx_hash), write=True)
+            if receipt["status"] != 1:
+                return None
+            return await self._tx_result(receipt)
+        except Exception as err:
+            LOGGER.warning("did:kanon: receipt of %s not confirmed: %s", tx_hash, type(err).__name__)
+            return None
 
     async def _build_and_sign(
         self, w3: AsyncWeb3[Any], account: LocalAccount, contract: str, address: str, fn: str, args: tuple[Any, ...]
@@ -393,6 +414,11 @@ class KanonChain:
         except (ContractCustomError, ContractLogicError) as err:
             raise KanonContractError(decode_revert(_revert_data(err))) from err
         raise KanonContractError(None, f"{contract}.{fn} reverted on chain")
+
+
+def _unconfirmed(what: str, tx_hash: bytes, err: Exception) -> KanonTxUnconfirmed:
+    reason = err.message if isinstance(err, KanonError) else f"{type(err).__name__}: {err}"
+    return KanonTxUnconfirmed(f"{what} sent as 0x{tx_hash.hex()} but not confirmed: {reason}", "0x" + tx_hash.hex())
 
 
 async def _send_raw(w3: AsyncWeb3[Any], raw: bytes) -> None:
