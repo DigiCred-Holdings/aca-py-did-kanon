@@ -123,3 +123,51 @@ def test_f5_allow_insecure_rpc_lets_a_private_network_use_http() -> None:
     assert KanonV2Config.from_environment({**env, "KANON_ALLOW_INSECURE_RPC": "true"}).allow_insecure_rpc
     with pytest.raises(KanonConfigError):
         make(rpc_urls=["http://besu:8545"], allow_insecure_rpc="maybe")
+
+
+TOKEN = "t0k3n_" + "a" * 40
+
+
+def test_write_rpc_settings_default_to_rpc_urls_and_keep_the_token_secret() -> None:
+    c = make()
+    assert c.rpc_write_urls == () and c.write_urls == c.rpc_urls and c.rpc_write_token is None
+    c = KanonV2Config.from_environment(
+        {
+            "KANON_CHAIN_ID": "1947",
+            "KANON_RPC_URLS": "https://read.example",
+            "KANON_RPC_WRITE_URLS": "https://write.example/a,https://write2.example",
+            "KANON_RPC_WRITE_TOKEN": TOKEN,
+            "KANON_RESOLVER_REGISTRY": BASE["resolver_registry"],
+            "KANON_VDR": "ncedu",
+        }
+    )
+    assert c.write_urls == ("https://write.example/a", "https://write2.example")
+    assert c.redacted()["rpc_write_urls"] == ["https://write.example", "https://write2.example"]
+    assert c.redacted()["rpc_write_token_set"] is True
+    assert TOKEN not in repr(c) and TOKEN not in str(c.redacted())
+
+
+@pytest.mark.parametrize("token", ["short", "a" * 31, "a" * 32 + "/", "a" * 16 + " " + "a" * 16])
+def test_a_malformed_write_token_is_refused(token: str) -> None:
+    with pytest.raises(KanonConfigError) as caught:
+        make(rpc_write_token=token)
+    assert token.strip() not in str(caught.value) or len(token.strip()) < 6
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"rpc_urls": ["http://besu:8545"], "allow_insecure_rpc": True},
+        {"rpc_write_urls": ["http://write.internal:8545"], "allow_insecure_rpc": True},
+    ],
+)
+def test_the_write_token_never_goes_over_plain_http(over: dict[str, Any]) -> None:
+    with pytest.raises(KanonConfigError, match="plain http"):
+        make(rpc_write_token=TOKEN, **over)
+    make(rpc_write_token=TOKEN, rpc_urls=["http://127.0.0.1:8545"])
+
+
+def test_write_urls_follow_the_rpc_url_rules() -> None:
+    with pytest.raises(KanonConfigError, match="rpc_write_urls"):
+        make(rpc_write_urls=["http://write.example"])
+    assert make(rpc_write_urls=["http://write.example"], allow_insecure_rpc=True).insecure_rpc_urls == ["http://write.example"]

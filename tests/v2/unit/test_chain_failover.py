@@ -64,7 +64,7 @@ def receipt(tx_hash: str) -> dict[str, Any]:
 
 def make_chain(urls: tuple[str, ...], **over: Any) -> KanonChain:
     chain = KanonChain(KanonV2Config(chain_id=CHAIN_ID, rpc_urls=urls, resolver_registry="0x" + "ab" * 20, vdr="wyedu", **over))
-    for ep in chain._endpoints:
+    for ep in chain._endpoints + chain._write_endpoints:
         ep.checked = True
     return chain
 
@@ -348,3 +348,85 @@ async def test_a_same_block_revert_is_decoded_at_the_receipt_block() -> None:
     assert node.replayed_at == [hex(42)]
     assert caught.value.error_name == "DuplicateLeaf" and caught.value.revert is not None
     assert caught.value.revert.args == (5, 7)
+
+
+WRITE_TOKEN = "w" * 40
+
+
+@pytest.fixture
+async def write_gateway() -> AsyncIterator[tuple[str, list[tuple[str, Optional[str]]]]]:
+    """A write host like the genesis Caddy block: 403 unless the bearer token is sent."""
+    calls: list[tuple[str, Optional[str]]] = []
+    node = WriteNode()
+
+    async def handler(request: web.Request) -> web.Response:
+        body = await request.json()
+        auth = request.headers.get("Authorization")
+        calls.append((body["method"], auth))
+        if auth != f"Bearer {WRITE_TOKEN}":
+            return web.Response(status=403, text="forbidden")
+        if body["method"] == "eth_chainId":
+            answer: Any = ok(hex(CHAIN_ID))
+        else:
+            answer = node(body["method"], body["params"])
+        return web.json_response({**answer, "id": body["id"]})
+
+    app = web.Application()
+    app.router.add_post("/", handler)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
+    yield f"http://127.0.0.1:{port}/", calls
+    await runner.cleanup()
+
+
+async def test_writes_go_to_the_write_rpc_with_the_bearer_token_and_reads_do_not(
+    write_gateway: tuple[str, list[tuple[str, Optional[str]]]],
+) -> None:
+    url, calls = write_gateway
+    chain = make_chain(("http://127.0.0.1:1",), rpc_write_urls=(url,), rpc_write_token=WRITE_TOKEN)
+    chain._write_endpoints[0].checked = False
+    reads = serve(chain, status_two)
+    assert await read_status(chain) == 2
+    assert reads[0].count("eth_call") == 1 and calls == []
+    tx = await write(chain)
+    assert tx.block_number == 42
+    methods = [m for m, _ in calls]
+    assert {"eth_estimateGas", "eth_sendRawTransaction", "eth_getTransactionReceipt"} <= set(methods)
+    assert all(auth == f"Bearer {WRITE_TOKEN}" for _, auth in calls)
+    assert reads[0].count("eth_call") == 1 and "eth_sendRawTransaction" not in reads[0]
+
+
+async def test_the_write_rpc_refuses_a_request_without_the_token(
+    write_gateway: tuple[str, list[tuple[str, Optional[str]]]],
+) -> None:
+    url, calls = write_gateway
+    chain = make_chain(("http://127.0.0.1:1",), rpc_write_urls=(url,))
+    reads = serve(chain, status_two)
+    with pytest.raises(KanonInternalError):
+        await write(chain)
+    assert calls and all(auth is None for _, auth in calls)
+    assert "eth_estimateGas" not in reads[0]
+
+
+async def test_a_failed_write_rpc_never_falls_back_to_the_read_rpc() -> None:
+    chain = make_chain(("http://127.0.0.1:1",), rpc_write_urls=("http://127.0.0.1:2",))
+    node = WriteNode()
+    reads = serve(chain, node)
+    chain._write_endpoints[0].w3.provider.make_request = lambda m, p: down(m, p)  # type: ignore[method-assign,assignment,misc]
+    with pytest.raises(KanonInternalError):
+        await write(chain)
+    assert "eth_estimateGas" not in reads[0] and node.sent == []
+
+
+async def test_without_write_urls_the_token_goes_to_rpc_urls(
+    write_gateway: tuple[str, list[tuple[str, Optional[str]]]],
+) -> None:
+    url, calls = write_gateway
+    chain = make_chain((url,), rpc_write_token=WRITE_TOKEN)
+    chain._endpoints[0].checked = False
+    assert chain._write_endpoints is chain._endpoints
+    tx = await write(chain)
+    assert tx.block_number == 42 and all(auth == f"Bearer {WRITE_TOKEN}" for _, auth in calls)

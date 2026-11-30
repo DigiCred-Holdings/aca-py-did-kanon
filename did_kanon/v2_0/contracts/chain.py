@@ -94,11 +94,17 @@ class _Cooling(Exception):
 
 
 class _Endpoint:
-    def __init__(self, url: str, timeout_seconds: float) -> None:
+    def __init__(self, url: str, timeout_seconds: float, bearer_token: Optional[str] = None) -> None:
         self.url = url
         timeout = ClientTimeout(total=timeout_seconds, sock_connect=min(_CONNECT_TIMEOUT_SECONDS, timeout_seconds))
+        request_kwargs: dict[str, Any] = {"timeout": timeout}
+        if bearer_token:
+            request_kwargs["headers"] = {
+                **AsyncHTTPProvider.get_request_headers(),
+                "Authorization": f"Bearer {bearer_token}",
+            }
         # web3's own retries (5 tries per call) would multiply a hung endpoint's timeout before failover runs.
-        provider = AsyncHTTPProvider(url, request_kwargs={"timeout": timeout}, exception_retry_configuration=None)
+        provider = AsyncHTTPProvider(url, request_kwargs=request_kwargs, exception_retry_configuration=None)
         self.w3 = AsyncWeb3(provider)
         # Besu QBFT headers carry a 97+ byte extraData, which web3 rejects in every get_block without this.
         self.w3.middleware_onion.inject(ExtraDataToPOAMiddleware, layer=0)
@@ -108,19 +114,28 @@ class _Endpoint:
 
 
 class KanonChain:
-    """RPC transport for one Kanon chain: failover across rpc_urls, chain id check, cached VDR lookups."""
+    """RPC transport for one Kanon chain: failover across rpc_urls, chain id check, cached VDR lookups.
+
+    Transactions and every read that serves one (estimate, nonce, fees, receipt, revert replay) go to
+    rpc_write_urls when set, never to rpc_urls, since the read gateway refuses eth_sendRawTransaction.
+    """
 
     def __init__(self, config: KanonV2Config) -> None:
         self._config = config
-        self._endpoints = [_Endpoint(u, config.rpc_timeout_seconds) for u in config.rpc_urls]
+        timeout = config.rpc_timeout_seconds
+        if config.rpc_write_urls:
+            self._endpoints = [_Endpoint(u, timeout) for u in config.rpc_urls]
+            self._write_endpoints = [_Endpoint(u, timeout, config.rpc_write_token) for u in config.rpc_write_urls]
+        else:
+            self._endpoints = [_Endpoint(u, timeout, config.rpc_write_token) for u in config.rpc_urls]
+            self._write_endpoints = self._endpoints
         self._vdr_cache: dict[str, tuple[float, VdrContracts]] = {}
 
     @property
     def config(self) -> KanonV2Config:
         return self._config
 
-    async def _endpoint(self, index: int) -> _Endpoint:
-        ep = self._endpoints[index]
+    async def _checked(self, ep: _Endpoint) -> _Endpoint:
         if ep.checked:
             return ep
         cooled = ep.cooldown_until
@@ -131,7 +146,7 @@ class KanonChain:
                 try:
                     chain_id = await ep.w3.eth.chain_id
                 except _TRANSPORT_ERRORS:
-                    self._cool(index)
+                    self._cool(ep)
                     raise
                 if chain_id != self._config.chain_id:
                     raise KanonInternalError(
@@ -140,44 +155,40 @@ class KanonChain:
                 ep.checked = True
         return ep
 
-    def _order(self) -> list[int]:
+    @staticmethod
+    def _order(endpoints: list[_Endpoint]) -> list[_Endpoint]:
         """Configured order, with endpoints in cooldown moved to the back, so a recovered primary is used again."""
         now = time.monotonic()
-        ready = [i for i, ep in enumerate(self._endpoints) if ep.cooldown_until <= now]
-        cooling = sorted(
-            (i for i, ep in enumerate(self._endpoints) if ep.cooldown_until > now),
-            key=lambda i: self._endpoints[i].cooldown_until,
-        )
+        ready = [ep for ep in endpoints if ep.cooldown_until <= now]
+        cooling = sorted((ep for ep in endpoints if ep.cooldown_until > now), key=lambda ep: ep.cooldown_until)
         return ready + cooling
 
-    def _cool(self, index: int) -> None:
-        self._endpoints[index].cooldown_until = time.monotonic() + RPC_COOLDOWN_SECONDS
+    @staticmethod
+    def _cool(ep: _Endpoint) -> None:
+        ep.cooldown_until = time.monotonic() + RPC_COOLDOWN_SECONDS
 
-    async def _with_failover(self, op: Any) -> Any:
+    async def _with_failover(self, op: Any, write: bool = False) -> Any:
         last: Optional[BaseException] = None
-        for index in self._order():
+        for ep in self._order(self._write_endpoints if write else self._endpoints):
             try:
-                ep = await self._endpoint(index)
-                return await op(ep.w3)
+                return await op((await self._checked(ep)).w3)
             except _Cooling as err:
                 last = err
             except _TRANSPORT_ERRORS as err:
-                LOGGER.warning("did:kanon: RPC %s failed: %s", redact_url(self._endpoints[index].url), type(err).__name__)
-                self._cool(index)
+                LOGGER.warning("did:kanon: RPC %s failed: %s", redact_url(ep.url), type(err).__name__)
+                self._cool(ep)
                 last = err
         raise KanonInternalError(f"all RPC endpoints failed: {type(last).__name__}") from last
 
     async def _pinned(self, index: int, op: Any) -> Any:
+        ep = self._endpoints[index]
         try:
-            ep = await self._endpoint(index)
-            return await op(ep.w3)
+            return await op((await self._checked(ep)).w3)
         except _Cooling as err:
-            raise KanonInternalError(f"RPC {redact_url(self._endpoints[index].url)} failed") from err
+            raise KanonInternalError(f"RPC {redact_url(ep.url)} failed") from err
         except _TRANSPORT_ERRORS as err:
-            self._cool(index)
-            raise KanonInternalError(
-                f"RPC {redact_url(self._endpoints[index].url)} failed: {type(err).__name__}"
-            ) from err
+            self._cool(ep)
+            raise KanonInternalError(f"RPC {redact_url(ep.url)} failed: {type(err).__name__}") from err
 
     async def _retrying(self, run: Any, op: Any) -> Any:
         try:
@@ -190,7 +201,7 @@ class KanonChain:
             return await run(op)
 
     async def close(self) -> None:
-        for ep in self._endpoints:
+        for ep in {id(ep): ep for ep in self._endpoints + self._write_endpoints}.values():
             await ep.w3.provider.disconnect()
 
     async def read(
@@ -232,9 +243,12 @@ class KanonChain:
         except Exception as err:
             raise KanonInternalError(f"{contract}.{fn} failed: {type(err).__name__}") from err
 
-    async def block_timestamp(self, block_number: int | str) -> int:
+    async def block_timestamp(self, block_number: int | str, write: bool = False) -> int:
+        async def run(op: Any) -> Any:
+            return await self._with_failover(op, write)
+
         try:
-            block = await self._retrying(self._with_failover, lambda w3: w3.eth.get_block(block_number))
+            block = await self._retrying(run, lambda w3: w3.eth.get_block(block_number))
         except KanonError:
             raise
         except Exception as err:
@@ -249,7 +263,7 @@ class KanonChain:
         """
         freshest: Optional[Head] = None
         last: Optional[BaseException] = None
-        for index in self._order():
+        for index in [self._endpoints.index(ep) for ep in self._order(self._endpoints)]:
             try:
                 block = await self._retrying(
                     lambda o: self._pinned(index, o), lambda w3: w3.eth.get_block("latest")
@@ -259,13 +273,13 @@ class KanonChain:
                 continue
             except Exception as err:
                 LOGGER.warning("did:kanon: RPC %s head read failed: %s", redact_url(self._endpoints[index].url), err)
-                self._cool(index)
+                self._cool(self._endpoints[index])
                 last = err
                 continue
             head = Head(number=int(block["number"]), timestamp=int(block["timestamp"]), endpoint=index)
             if time.time() - head.timestamp <= MAX_HEAD_LAG_SECONDS:
                 return head
-            self._cool(index)
+            self._cool(self._endpoints[index])
             if freshest is None or head.timestamp > freshest.timestamp:
                 freshest = head
         if freshest is not None:
@@ -305,14 +319,14 @@ class KanonChain:
         try:
             async with _send_lock(account.address):
                 raw, tx_hash = await self._with_failover(
-                    lambda w3: self._build_and_sign(w3, account, contract, address, fn, args)
+                    lambda w3: self._build_and_sign(w3, account, contract, address, fn, args), write=True
                 )
-                await self._with_failover(lambda w3: _send_raw(w3, raw))
+                await self._with_failover(lambda w3: _send_raw(w3, raw), write=True)
                 receipt = await self._wait_receipt(tx_hash)
             if receipt["status"] != 1:
                 await self._raise_replayed_revert(account, contract, address, fn, args, receipt["blockNumber"])
             block_number = int(receipt["blockNumber"])
-            timestamp = await self.block_timestamp(block_number)
+            timestamp = await self.block_timestamp(block_number, write=True)
         except KanonError:
             raise
         except Exception as err:
@@ -351,7 +365,7 @@ class KanonChain:
         last: Optional[BaseException] = None
         while True:
             try:
-                return await self._with_failover(lambda w3: w3.eth.get_transaction_receipt(tx_hash))
+                return await self._with_failover(lambda w3: w3.eth.get_transaction_receipt(tx_hash), write=True)
             except TransactionNotFound as err:
                 last = err
             except Web3RPCError as err:
@@ -375,7 +389,7 @@ class KanonChain:
             await getattr(c.functions, fn)(*args).call({"from": account.address}, block_identifier=block)
 
         try:
-            await self._with_failover(replay)
+            await self._with_failover(replay, write=True)
         except (ContractCustomError, ContractLogicError) as err:
             raise KanonContractError(decode_revert(_revert_data(err))) from err
         raise KanonContractError(None, f"{contract}.{fn} reverted on chain")

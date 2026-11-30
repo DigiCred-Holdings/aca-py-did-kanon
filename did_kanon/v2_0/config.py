@@ -16,6 +16,8 @@ MAX_CACHE_TTL_SECONDS = 60
 
 _ADDRESS_RE = re.compile("0x[0-9a-fA-F]{40}")
 _PRIVATE_KEY_RE = re.compile("(0x)?[0-9a-fA-F]{64}")
+# The charset the genesis Ansible role asserts for rpc_write_token.
+_WRITE_TOKEN_RE = re.compile("[A-Za-z0-9_-]{32,}")
 
 _FORBIDDEN_SETTINGS = (
     "address_book",
@@ -42,6 +44,8 @@ class KanonV2Config:
     rpc_urls: tuple[str, ...]
     resolver_registry: str
     vdr: str
+    rpc_write_urls: tuple[str, ...] = ()
+    rpc_write_token: Optional[str] = field(default=None, repr=False)
     org_id: Optional[str] = None
     operator_key: Optional[str] = field(default=None, repr=False)
     key_backend: KeyBackend = "env"
@@ -61,15 +65,23 @@ class KanonV2Config:
             raise KanonConfigError("chain_id must be a positive integer")
         if not self.rpc_urls:
             raise KanonConfigError("rpc_urls must list at least one RPC URL")
-        for url in self.rpc_urls:
-            parts = urlsplit(url)
-            if parts.scheme not in ("http", "https") or not parts.hostname:
-                raise KanonConfigError(f"rpc_urls entry is not an http(s) URL: {redact_url(url)}")
-            if parts.scheme == "http" and not _is_loopback(parts.hostname) and not self.allow_insecure_rpc:
-                raise KanonConfigError(
-                    f"rpc_urls entry {redact_url(url)} is plain http to a non loopback host, use https "
-                    "or set allow_insecure_rpc for a private network"
-                )
+        for name, urls in (("rpc_urls", self.rpc_urls), ("rpc_write_urls", self.rpc_write_urls)):
+            for url in urls:
+                parts = urlsplit(url)
+                if parts.scheme not in ("http", "https") or not parts.hostname:
+                    raise KanonConfigError(f"{name} entry is not an http(s) URL: {redact_url(url)}")
+                if parts.scheme == "http" and not _is_loopback(parts.hostname) and not self.allow_insecure_rpc:
+                    raise KanonConfigError(
+                        f"{name} entry {redact_url(url)} is plain http to a non loopback host, use https "
+                        "or set allow_insecure_rpc for a private network"
+                    )
+        if self.rpc_write_token is not None:
+            if _WRITE_TOKEN_RE.fullmatch(self.rpc_write_token) is None:
+                raise KanonConfigError("rpc_write_token must be at least 32 characters of A-Z, a-z, 0-9, _ and -")
+            for url in self.write_urls:
+                parts = urlsplit(url)
+                if parts.scheme != "https" and not _is_loopback(parts.hostname):
+                    raise KanonConfigError(f"rpc_write_token is never sent over plain http, {redact_url(url)} is not https")
         if _ADDRESS_RE.fullmatch(self.resolver_registry) is None:
             raise KanonConfigError("resolver_registry must be a 0x prefixed 20 byte address")
         if not is_valid_vdr_name(self.vdr):
@@ -100,6 +112,10 @@ class KanonV2Config:
         return self.key_backend == "env" and self.operator_key is None
 
     @property
+    def write_urls(self) -> tuple[str, ...]:
+        return self.rpc_write_urls or self.rpc_urls
+
+    @property
     def org_did(self) -> Optional[str]:
         return build_org_did(self.vdr, self.org_id) if self.org_id else None
 
@@ -107,6 +123,8 @@ class KanonV2Config:
         return {
             "chain_id": self.chain_id,
             "rpc_urls": [redact_url(u) for u in self.rpc_urls],
+            "rpc_write_urls": [redact_url(u) for u in self.rpc_write_urls],
+            "rpc_write_token_set": self.rpc_write_token is not None,
             "resolver_registry": self.resolver_registry,
             "vdr": self.vdr,
             "org_id": self.org_id,
@@ -118,7 +136,8 @@ class KanonV2Config:
 
     @property
     def insecure_rpc_urls(self) -> list[str]:
-        return [redact_url(u) for u in self.rpc_urls if urlsplit(u).scheme == "http" and not _is_loopback(urlsplit(u).hostname)]
+        urls = dict.fromkeys(self.rpc_urls + self.rpc_write_urls)
+        return [redact_url(u) for u in urls if urlsplit(u).scheme == "http" and not _is_loopback(urlsplit(u).hostname)]
 
     @classmethod
     def from_settings(cls, settings: Mapping[str, Any]) -> "KanonV2Config":
@@ -130,6 +149,8 @@ class KanonV2Config:
         return cls(
             chain_id=_int(settings.get("chain_id"), "chain_id"),
             rpc_urls=_url_list(settings.get("rpc_urls")),
+            rpc_write_urls=_url_list(settings.get("rpc_write_urls"), "rpc_write_urls", required=False),
+            rpc_write_token=_optional_str(settings.get("rpc_write_token")),
             resolver_registry=_required_str(settings.get("resolver_registry"), "resolver_registry"),
             vdr=_required_str(settings.get("vdr"), "vdr"),
             org_id=_optional_str(settings.get("org_id")),
@@ -159,6 +180,8 @@ class KanonV2Config:
             {
                 "chain_id": e.get("KANON_CHAIN_ID"),
                 "rpc_urls": e.get("KANON_RPC_URLS"),
+                "rpc_write_urls": e.get("KANON_RPC_WRITE_URLS"),
+                "rpc_write_token": e.get("KANON_RPC_WRITE_TOKEN"),
                 "resolver_registry": e.get("KANON_RESOLVER_REGISTRY"),
                 "vdr": e.get("KANON_VDR"),
                 "org_id": e.get("KANON_ORG_ID"),
@@ -240,16 +263,18 @@ def _bool(value: Any, name: str) -> bool:
     raise KanonConfigError(f"{name} must be true or false")
 
 
-def _url_list(value: Any) -> tuple[str, ...]:
+def _url_list(value: Any, name: str = "rpc_urls", required: bool = True) -> tuple[str, ...]:
     if value is None:
-        raise KanonConfigError("rpc_urls is required")
+        if not required:
+            return ()
+        raise KanonConfigError(f"{name} is required")
     if isinstance(value, str):
         items = [v.strip() for v in value.split(",")]
     elif isinstance(value, (list, tuple)):
-        items = [_required_str(v, "rpc_urls entry") for v in value]
+        items = [_required_str(v, f"{name} entry") for v in value]
     else:
-        raise KanonConfigError("rpc_urls must be a list of URLs or a comma separated string")
+        raise KanonConfigError(f"{name} must be a list of URLs or a comma separated string")
     urls = tuple(v for v in items if v)
-    if not urls:
-        raise KanonConfigError("rpc_urls must list at least one RPC URL")
+    if not urls and required:
+        raise KanonConfigError(f"{name} must list at least one RPC URL")
     return urls

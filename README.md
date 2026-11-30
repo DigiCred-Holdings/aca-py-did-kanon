@@ -53,11 +53,14 @@ did_kanon:
   ver001: reject              # "warn" is for tests only, it also relaxes VER-002
   batch_interval_s: 5         # KNR-2 leaf insert batching
   # allow_insecure_rpc: true  # plain http to a non loopback host, private networks only (http://besu:8545)
+  # rpc_write_urls: ["https://rpc-write.example"]   # write host, see below
+  # rpc_write_token: "${KANON_RPC_WRITE_TOKEN}"
 ```
 
-The same settings can come from `KANON_CHAIN_ID`, `KANON_RPC_URLS` (comma separated), `KANON_RESOLVER_REGISTRY`, `KANON_VDR`, `KANON_OPERATOR_KEY`, `KANON_ORG_ID`, `KANON_KEY_BACKEND`, `KANON_KEY_PREFIX`, `KANON_KEY_AWS_REGION`, `KANON_KEY_AWS_ENDPOINT`, `KANON_KEY_VAULT_URL`, `KANON_VER001`, `KANON_BATCH_INTERVAL_S`, `KANON_RPC_TIMEOUT_SECONDS` and `KANON_ALLOW_INSECURE_RPC`.
+The same settings can come from `KANON_CHAIN_ID`, `KANON_RPC_URLS` (comma separated), `KANON_RESOLVER_REGISTRY`, `KANON_VDR`, `KANON_OPERATOR_KEY`, `KANON_ORG_ID`, `KANON_KEY_BACKEND`, `KANON_KEY_PREFIX`, `KANON_KEY_AWS_REGION`, `KANON_KEY_AWS_ENDPOINT`, `KANON_KEY_VAULT_URL`, `KANON_VER001`, `KANON_BATCH_INTERVAL_S`, `KANON_RPC_TIMEOUT_SECONDS`, `KANON_ALLOW_INSECURE_RPC`, `KANON_RPC_WRITE_URLS` (comma separated) and `KANON_RPC_WRITE_TOKEN`.
 
 - `rpc_urls` must be `https`, or `http` to a loopback host. A compose network that reaches Besu over plain `http://besu:8545` needs `allow_insecure_rpc: true`, and the plugin logs a warning at startup. Every read trusts the RPC answer, so a plain http hop off a private network lets anyone on the path change it.
+- A Kanon network built from `kanon-vdr-besu-genesis` serves reads on a public gateway that refuses `eth_sendRawTransaction`, and writes on a separate host that needs `Authorization: Bearer <token>` from an allowlisted IP. Set `rpc_write_urls` to the write host and `rpc_write_token` to its token. Transactions and the reads that serve them (estimate, nonce, fees, receipt) then go only to `rpc_write_urls`, with the header, and never fail over to `rpc_urls`. Other reads stay on `rpc_urls` without the header. Without `rpc_write_urls`, `rpc_urls` is used for both and gets the header, which fits an agent pointed only at the write host (it serves reads too) or at its own non validating node. The token must match `[A-Za-z0-9_-]{32,}`, is only sent over https or to loopback, and never appears in logs or `GET /config` (`rpc_write_token_set` says whether it is set). Put the agent's egress IPs in the write host's `rpc_write_allowed_cidrs`.
 - With several `rpc_urls` every call tries them in order. One that fails, or whose head is more than 30 s old, goes to the back for 30 s, so a recovered primary is used again. Each request gives up after `rpc_timeout_seconds` (default 10) and is never retried on the same endpoint, so a hung endpoint costs one timeout before the next one is tried.
 - The Azure key backend needs the Key Vault secret permissions Get, List and Set (or the "Key Vault Secrets Officer" role). AWS needs `GetSecretValue`, `DescribeSecret`, `CreateSecret`, `PutSecretValue` and `TagResource`. An error while checking whether a tenant has a key fails `POST /key`, it never creates a second key over the first.
 
