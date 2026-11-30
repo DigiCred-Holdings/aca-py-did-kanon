@@ -10,6 +10,7 @@ from acapy_agent.anoncreds.models.schema import AnonCredsSchema
 from acapy_agent.resolver.base import DIDNotFound
 from acapy_agent.resolver.did_resolver import DIDResolver
 from acapy_agent.wallet.base import BaseWallet
+from acapy_agent.wallet.key_type import ED25519
 from anoncreds import CredentialDefinition, Schema
 
 from did_kanon.v2_0.anoncreds.registry import KanonAnonCredsRegistry
@@ -91,17 +92,31 @@ async def test_org_did_lifecycle(harness: Harness) -> None:
         assert meta["kanon"] == {"vdr": harness.vdr, "vdrActive": True, "didStatus": "PENDING", "orgStatus": "APPROVED"}
         assert meta["created"].endswith("Z")
 
-        rotated = await registrar.update(
+        updated = await registrar.update(
             org.profile, services=[{"id": "#oca", "type": "LinkedDomains", "serviceEndpoint": "https://c.example"}]
         )
-        assert rotated.did_status == "PENDING"
-        assert rotated.did_document["service"] == [
+        assert updated.did_status == "PENDING"
+        assert updated.did_document["service"] == [
             {"id": f"{org.did}#oca", "type": "LinkedDomains", "serviceEndpoint": "https://c.example"}
         ]
-        assert rotated.did_document["verificationMethod"] == doc["verificationMethod"]
+        assert updated.did_document["verificationMethod"] == doc["verificationMethod"]
 
         harness.set_did_status(org.uuid, APPROVED)
         assert (await registrar.update(org.profile, services=[])).did_status == "APPROVED"
+
+        rotated = await registrar.rotate_key(org.profile)
+        assert rotated.verkey and rotated.verkey != created.verkey and rotated.did_status == "APPROVED"
+        resolved = (await resolver.resolve_with_metadata(org.profile, org.did)).did_document
+        assert [vm["id"] for vm in resolved["verificationMethod"]] == [f"{org.did}#key-1"]
+        new_key = resolved["verificationMethod"][0]["publicKeyMultibase"]
+        assert new_key != doc["verificationMethod"][0]["publicKeyMultibase"]
+        async with org.profile.session() as session:
+            wallet = session.inject(BaseWallet)
+            local = await wallet.get_local_did(org.did)
+            assert local.verkey == rotated.verkey
+            assert (await wallet.get_key_by_kid(f"{org.did}#key-1")).verkey == rotated.verkey
+            signature = await wallet.sign_message(b"after rotation", local.verkey)
+            assert await wallet.verify_message(b"after rotation", signature, rotated.verkey, ED25519)
 
         harness.set_did_status(org.uuid, SUSPENDED)
         meta = (await resolver.resolve_with_metadata(org.profile, org.did)).document_metadata

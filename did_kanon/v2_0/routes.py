@@ -214,6 +214,18 @@ async def update_did(request: web.Request) -> web.Response:
     return web.json_response(result.serialize())
 
 
+@docs(
+    tags=[TAG],
+    summary="Rotate this org DID's #key-1 to a new wallet key (org admin), and move the wallet DID to it",
+)
+@tenant_authentication
+@kanon_errors
+async def rotate_did_key(request: web.Request) -> web.Response:
+    context: AdminRequestContext = request["context"]
+    result = await KanonOrgDidRegistrar(_service(request)).rotate_key(context.profile)
+    return web.json_response(result.serialize())
+
+
 @docs(tags=[TAG], summary="Invite an account to this org (org admin)")
 @request_schema(AddressSchema())
 @tenant_authentication
@@ -456,6 +468,7 @@ async def register(app: web.Application) -> None:
             web.get(f"{PREFIX}/org", get_org, allow_head=False),
             web.post(f"{PREFIX}/did", register_did),
             web.put(f"{PREFIX}/did", update_did),
+            web.post(f"{PREFIX}/did/rotate-key", rotate_did_key),
             web.post(f"{PREFIX}/org/members", invite_member),
             web.delete(PREFIX + "/org/members/{address}", remove_member),
             web.post(f"{PREFIX}/org/accept", accept_membership),

@@ -24,6 +24,8 @@ from did_kanon.v2_0.service import KanonService
 LOGGER = logging.getLogger(__name__)
 
 PRIMARY_KEY_FRAGMENT = "key-1"
+# The DIDInfo metadata key ACA-Py's rotate_did_keypair_apply reads the new verkey from.
+NEXT_VERKEY = "next_verkey"
 _ED25519_MULTICODEC = b"\xed\x01"
 
 
@@ -77,6 +79,48 @@ def _ed25519_verkeys(document: dict[str, Any]) -> list[str]:
         if raw.startswith(_ED25519_MULTICODEC) and len(raw) == len(_ED25519_MULTICODEC) + 32:
             out.append(bytes_to_b58(raw[len(_ED25519_MULTICODEC):]))
     return out
+
+
+def _primary_verkey(document: dict[str, Any]) -> Optional[str]:
+    for vm in document.get("verificationMethod", []):
+        if str(vm.get("id", "")).endswith(f"#{PRIMARY_KEY_FRAGMENT}"):
+            keys = _ed25519_verkeys({"verificationMethod": [vm]})
+            return keys[0] if keys else None
+    return None
+
+
+def _with_primary_key(document: dict[str, Any], verkey: str) -> dict[str, Any]:
+    out = dict(document)
+    vms = [dict(vm) for vm in document.get("verificationMethod", [])]
+    primary = [vm for vm in vms if str(vm.get("id", "")).endswith(f"#{PRIMARY_KEY_FRAGMENT}")]
+    if not primary:
+        raise KanonWriteRejected(f"the DID document on chain has no #{PRIMARY_KEY_FRAGMENT} to rotate")
+    for vm in primary:
+        vm.pop("publicKeyBase58", None)
+        vm["type"] = "Ed25519VerificationKey2020"
+        vm["publicKeyMultibase"] = multibase_b58(_ED25519_MULTICODEC, b58_to_bytes(verkey))
+    out["verificationMethod"] = vms
+    return out
+
+
+async def _bind_primary_kid(wallet: BaseWallet, did: str, verkey: str) -> None:
+    kid = f"{did}#{PRIMARY_KEY_FRAGMENT}"
+    try:
+        current: Optional[str] = (await wallet.get_key_by_kid(kid)).verkey
+    except WalletNotFoundError:
+        current = None
+    if current == verkey:
+        return
+    if current is not None:
+        await wallet.unassign_kid_from_key(current, kid)
+    await wallet.assign_kid_to_key(verkey, kid)
+
+
+async def _finish_rotation(wallet: BaseWallet, did: str, verkey: str) -> None:
+    """Move the DIDInfo and the #key-1 kid to the key the chain now names."""
+    await wallet.rotate_did_keypair_apply(did)
+    await _bind_primary_kid(wallet, did, verkey)
+    LOGGER.info("did:kanon: %s now signs with its rotated key", did)
 
 
 def _to_struct(did: str, document: dict[str, Any]) -> tuple[Any, ...]:
@@ -151,9 +195,13 @@ class KanonOrgDidRegistrar:
             except WalletNotFoundError:
                 existing = None
             if existing is not None:
-                if existing.verkey not in chain_keys:
-                    return None
                 verkey = existing.verkey
+                if verkey not in chain_keys:
+                    pending = existing.metadata.get(NEXT_VERKEY)
+                    if pending not in chain_keys:
+                        return None
+                    await _finish_rotation(wallet, did, pending)
+                    verkey = pending
             else:
                 held = None
                 for candidate in chain_keys:
@@ -201,5 +249,60 @@ class KanonOrgDidRegistrar:
             document = {k: v for k, v in build_did_document(did, current.doc).items() if k != "service"}
             if services:
                 document["service"] = services
+        else:
+            await self._check_primary_key(profile, did, document)
         tx = await self._service.client.update_did(signer, _to_struct(did, document))
         return await self._result(did, tx)
+
+    async def _check_primary_key(self, profile: Profile, did: str, document: dict[str, Any]) -> None:
+        """A document PUT must keep #key-1 on the key the wallet signs as the DID with. Rotation creates the
+        new key and moves the wallet with it, so it has its own route."""
+        verkey = _primary_verkey(document)
+        async with profile.session() as session:
+            wallet = session.inject(BaseWallet)
+            try:
+                expected: Optional[str] = (await wallet.get_local_did(did)).verkey
+            except WalletNotFoundError:
+                expected = None
+            if verkey is not None and expected is None:
+                try:
+                    await wallet.get_signing_key(verkey)
+                    expected = verkey
+                except WalletNotFoundError:
+                    pass
+        if verkey is None or verkey != expected:
+            raise KanonWriteRejected(
+                f"#{PRIMARY_KEY_FRAGMENT} must be the Ed25519 key this wallet holds for {did}, "
+                "use POST /did-kanon/v2/did/rotate-key to rotate it"
+            )
+
+    async def rotate_key(self, profile: Profile) -> DidWriteResult:
+        """DID-level key rotation: a new Ed25519 key becomes #key-1 on chain, then the wallet DID and its kid
+        move to it. The new key is stored in the DIDInfo metadata before the write, so a retry after a lost
+        receipt or a crash reuses it and finishes the wallet step once the chain names it."""
+        signer = await self._service.signer(profile)
+        did = signer.org_did
+        resolved = await self._service.client.resolve_did(did)
+        on_chain = _primary_verkey(resolved.value)
+        async with profile.session() as session:
+            wallet = session.inject(BaseWallet)
+            try:
+                local = await wallet.get_local_did(did)
+            except WalletNotFoundError:
+                raise KanonWriteRejected(f"{did} is not in this wallet, register it with POST /did-kanon/v2/did") from None
+            pending = local.metadata.get(NEXT_VERKEY)
+            if pending is not None and pending == on_chain:
+                await _finish_rotation(wallet, did, pending)
+                return DidWriteResult(did, None, None, resolved.value, resolved.metadata["kanon"]["didStatus"], pending)
+            if on_chain != local.verkey:
+                raise KanonWriteRejected(
+                    f"#{PRIMARY_KEY_FRAGMENT} on chain is not the key this wallet holds for {did}, it cannot be rotated here"
+                )
+            if pending is None:
+                pending = (await wallet.create_key(ED25519)).verkey
+                await wallet.replace_local_did_metadata(did, {**local.metadata, NEXT_VERKEY: pending})
+        document = {k: v for k, v in _with_primary_key(resolved.value, pending).items() if k not in ("@context", "id", "controller")}
+        tx = await self._service.client.update_did(signer, _to_struct(did, document))
+        async with profile.session() as session:
+            await _finish_rotation(session.inject(BaseWallet), did, pending)
+        return await self._result(did, tx, pending)

@@ -72,7 +72,7 @@ The same settings can come from `KANON_CHAIN_ID`, `KANON_RPC_URLS` (comma separa
 - The issuer of every write is the signer's org. A schema or cred def whose `issuerId` is another DID is rejected.
 - Each schema and cred def registration draws a new uuid. When its receipt is lost, the plugin reads the receipt once more and returns the id if the tx was mined. Otherwise the error names the id and the tx hash: check that tx before retrying, since a retry registers a second object. An orphan left on chain can be retired through governance with `setSchemaStatus` or `setCredDefStatus`.
 - Governed schemas, orgs, grants and every status change, DID status included, go through VDR governance proposals. The plugin has no routes for them.
-- A new org DID is `PENDING` until VDR governance approves it with `setDidStatus` (while the VDR setting `didApprovalRequired` is on, the default). `POST /did` reports `did_status`. The org admin can still rotate keys with `PUT /did` while the DID is `PENDING` or `APPROVED`. There is no deactivate: ask VDR governance to archive or revoke the DID. A cred def needs the DID `APPROVED`.
+- A new org DID is `PENDING` until VDR governance approves it with `setDidStatus` (while the VDR setting `didApprovalRequired` is on, the default). `POST /did` reports `did_status`. The org admin can update the document (`PUT /did`) and rotate the DID key (`POST /did/rotate-key`) while the DID is `PENDING` or `APPROVED`. There is no deactivate: ask VDR governance to archive or revoke the DID. A cred def needs the DID `APPROVED`.
 - Revocation is KNR-2 (`contracts/docs/v2/REVOCATION.md`), not native AnonCreds. No rev reg defs, status lists or tails files.
 
 ## Admin routes
@@ -84,7 +84,8 @@ All under `/did-kanon/v2`, tenant authenticated.
 | `GET /config` | settings without secrets |
 | `GET /key`, `POST /key` | signing address, create or import a per tenant key. Importing a different key over an existing one returns 409 `keyExists` unless the body sets `replace: true`. Importing the key the tenant already holds returns its address |
 | `GET /org` | the signer's org from the chain |
-| `POST /did`, `PUT /did` | register the org DID (`PENDING`), rotate keys (org admin) |
+| `POST /did`, `PUT /did` | register the org DID (`PENDING`), update its document (org admin). `PUT /did` keeps `#key-1` on the key the wallet signs as the DID with, a document that changes it is refused |
+| `POST /did/rotate-key` | DID-level key rotation (org admin): a new Ed25519 wallet key becomes `#key-1` on chain, then the wallet DID record and its `#key-1` kid move to it. Returns `{did, did_status, tx_hash, block_number, did_document, verkey}` with the new `verkey`. A retry after a lost receipt or a crash reuses the same new key and finishes the wallet step. Peers that cached the old key must resolve the DID again |
 | `POST /org/members`, `DELETE /org/members/{address}` | invite or remove a member (org admin) |
 | `POST /org/accept`, `POST /org/leave` | accept an invite, leave the org |
 | `POST /org/admin`, `DELETE /org/admin` | offer the admin role to another account, or withdraw the offer (org admin) |
