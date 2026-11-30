@@ -7,14 +7,14 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Optional
 
-from aiohttp import ClientError
+from aiohttp import ClientError, ClientTimeout
 from eth_account.signers.local import LocalAccount
 from web3 import AsyncHTTPProvider, AsyncWeb3, Web3
 from web3.exceptions import (
     BadResponseFormat,
     ContractCustomError,
     ContractLogicError,
-    TimeExhausted,
+    TransactionNotFound,
     Web3Exception,
     Web3RPCError,
 )
@@ -46,6 +46,8 @@ _TRANSPORT_ERRORS = (
 _SEND_LOCKS: dict[str, asyncio.Lock] = {}
 _INTERNAL_RPC_ERROR = -32603
 _READ_RETRY_DELAY = 0.5
+_RECEIPT_POLL_SECONDS = 0.2
+_CONNECT_TIMEOUT_SECONDS = 3.0
 MAX_HEAD_LAG_SECONDS = 30
 RPC_COOLDOWN_SECONDS = 30
 VERIFY_GAS = 1_000_000
@@ -87,14 +89,22 @@ def decode_events(contract: str, event: str, logs: tuple[Any, ...]) -> list[Any]
     return list(c.events[event]().process_receipt({"logs": list(logs)}, errors=DISCARD))
 
 
+class _Cooling(Exception):
+    """The endpoint failed for another caller while this one waited to check it."""
+
+
 class _Endpoint:
-    def __init__(self, url: str) -> None:
+    def __init__(self, url: str, timeout_seconds: float) -> None:
         self.url = url
-        self.w3 = AsyncWeb3(AsyncHTTPProvider(url, request_kwargs={"timeout": 30}))
+        timeout = ClientTimeout(total=timeout_seconds, sock_connect=min(_CONNECT_TIMEOUT_SECONDS, timeout_seconds))
+        # web3's own retries (5 tries per call) would multiply a hung endpoint's timeout before failover runs.
+        provider = AsyncHTTPProvider(url, request_kwargs={"timeout": timeout}, exception_retry_configuration=None)
+        self.w3 = AsyncWeb3(provider)
         # Besu QBFT headers carry a 97+ byte extraData, which web3 rejects in every get_block without this.
         self.w3.middleware_onion.inject(ExtraDataToPOAMiddleware, layer=0)
         self.checked = False
         self.cooldown_until = 0.0
+        self.check_lock = asyncio.Lock()
 
 
 class KanonChain:
@@ -102,9 +112,8 @@ class KanonChain:
 
     def __init__(self, config: KanonV2Config) -> None:
         self._config = config
-        self._endpoints = [_Endpoint(u) for u in config.rpc_urls]
+        self._endpoints = [_Endpoint(u, config.rpc_timeout_seconds) for u in config.rpc_urls]
         self._vdr_cache: dict[str, tuple[float, VdrContracts]] = {}
-        self._check_lock = asyncio.Lock()
 
     @property
     def config(self) -> KanonV2Config:
@@ -114,9 +123,16 @@ class KanonChain:
         ep = self._endpoints[index]
         if ep.checked:
             return ep
-        async with self._check_lock:
+        cooled = ep.cooldown_until
+        async with ep.check_lock:
             if not ep.checked:
-                chain_id = await ep.w3.eth.chain_id
+                if ep.cooldown_until != cooled and ep.cooldown_until > time.monotonic():
+                    raise _Cooling()
+                try:
+                    chain_id = await ep.w3.eth.chain_id
+                except _TRANSPORT_ERRORS:
+                    self._cool(index)
+                    raise
                 if chain_id != self._config.chain_id:
                     raise KanonInternalError(
                         f"chain id mismatch on {redact_url(ep.url)}: expected {self._config.chain_id}, got {chain_id}"
@@ -143,6 +159,8 @@ class KanonChain:
             try:
                 ep = await self._endpoint(index)
                 return await op(ep.w3)
+            except _Cooling as err:
+                last = err
             except _TRANSPORT_ERRORS as err:
                 LOGGER.warning("did:kanon: RPC %s failed: %s", redact_url(self._endpoints[index].url), type(err).__name__)
                 self._cool(index)
@@ -153,6 +171,8 @@ class KanonChain:
         try:
             ep = await self._endpoint(index)
             return await op(ep.w3)
+        except _Cooling as err:
+            raise KanonInternalError(f"RPC {redact_url(self._endpoints[index].url)} failed") from err
         except _TRANSPORT_ERRORS as err:
             self._cool(index)
             raise KanonInternalError(
@@ -326,19 +346,25 @@ class KanonChain:
         return bytes(signed.raw_transaction), bytes(signed.hash)
 
     async def _wait_receipt(self, tx_hash: bytes) -> Any:
+        """Polls each receipt read through failover, so a hung endpoint costs one request timeout, not the deadline."""
         deadline = time.monotonic() + self._config.tx_timeout_seconds
+        last: Optional[BaseException] = None
         while True:
-            left = max(1.0, deadline - time.monotonic())
             try:
-                return await self._with_failover(
-                    lambda w3: w3.eth.wait_for_transaction_receipt(tx_hash, timeout=left, poll_latency=0.2)
-                )
-            except TimeExhausted as err:
-                raise KanonInternalError(f"transaction 0x{tx_hash.hex()} not mined in time") from err
+                return await self._with_failover(lambda w3: w3.eth.get_transaction_receipt(tx_hash))
+            except TransactionNotFound as err:
+                last = err
             except Web3RPCError as err:
-                if _rpc_code(err) != _INTERNAL_RPC_ERROR or time.monotonic() >= deadline:
+                if _rpc_code(err) != _INTERNAL_RPC_ERROR:
                     raise KanonInternalError(f"receipt of 0x{tx_hash.hex()} could not be read: {err}") from err
-                await asyncio.sleep(_READ_RETRY_DELAY)
+                last = err
+            except KanonInternalError as err:
+                last = err
+            if time.monotonic() >= deadline:
+                if isinstance(last, TransactionNotFound):
+                    raise KanonInternalError(f"transaction 0x{tx_hash.hex()} not mined in time") from last
+                raise KanonInternalError(f"receipt of 0x{tx_hash.hex()} could not be read: {last}") from last
+            await asyncio.sleep(_RECEIPT_POLL_SECONDS)
 
     async def _raise_replayed_revert(
         self, account: LocalAccount, contract: str, address: str, fn: str, args: tuple[Any, ...], block: int

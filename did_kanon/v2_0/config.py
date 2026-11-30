@@ -52,6 +52,7 @@ class KanonV2Config:
     ver001: Ver001Mode = "reject"
     cache_ttl_seconds: int = MAX_CACHE_TTL_SECONDS
     tx_timeout_seconds: int = 120
+    rpc_timeout_seconds: int = 10
     batch_interval_s: int = 5
     allow_insecure_rpc: bool = False
 
@@ -89,6 +90,8 @@ class KanonV2Config:
             raise KanonConfigError(f"cache_ttl_seconds must be between 0 and {MAX_CACHE_TTL_SECONDS}")
         if self.tx_timeout_seconds <= 0:
             raise KanonConfigError("tx_timeout_seconds must be positive")
+        if self.rpc_timeout_seconds <= 0:
+            raise KanonConfigError("rpc_timeout_seconds must be positive")
         if self.batch_interval_s <= 0:
             raise KanonConfigError("batch_interval_s must be positive")
 
@@ -139,6 +142,7 @@ class KanonV2Config:
             ver001=(_optional_str(settings.get("ver001")) or "reject").lower(),  # type: ignore[arg-type]
             cache_ttl_seconds=_int(settings.get("cache_ttl_seconds", MAX_CACHE_TTL_SECONDS), "cache_ttl_seconds"),
             tx_timeout_seconds=_int(settings.get("tx_timeout_seconds", 120), "tx_timeout_seconds"),
+            rpc_timeout_seconds=_int(settings.get("rpc_timeout_seconds", 10), "rpc_timeout_seconds"),
             batch_interval_s=_int(settings.get("batch_interval_s", 5), "batch_interval_s"),
             allow_insecure_rpc=_bool(settings.get("allow_insecure_rpc"), "allow_insecure_rpc"),
         )
@@ -167,6 +171,7 @@ class KanonV2Config:
                 "ver001": e.get("KANON_VER001"),
                 "cache_ttl_seconds": e.get("KANON_CACHE_TTL_SECONDS") or MAX_CACHE_TTL_SECONDS,
                 "tx_timeout_seconds": e.get("KANON_TX_TIMEOUT_SECONDS") or 120,
+                "rpc_timeout_seconds": e.get("KANON_RPC_TIMEOUT_SECONDS") or 10,
                 "batch_interval_s": e.get("KANON_BATCH_INTERVAL_S") or 5,
                 "allow_insecure_rpc": e.get("KANON_ALLOW_INSECURE_RPC"),
             }

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import time
 from typing import Any, AsyncIterator, Callable, Optional
 
@@ -255,3 +256,58 @@ async def test_f41_rpc_errors_after_the_send_are_kanon_errors(fast: None, errors
     with pytest.raises(KanonInternalError):
         await write(chain)
     assert len(node.sent) == 1
+
+
+@pytest.fixture
+async def hung_node() -> AsyncIterator[tuple[str, list[int]]]:
+    hits = [0]
+
+    async def hang(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        hits[0] += 1
+        await asyncio.sleep(3600)
+
+    server = await asyncio.start_server(hang, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    yield f"http://127.0.0.1:{port}", hits
+    server.close()
+
+
+async def test_a_hung_primary_costs_one_request_timeout_before_failover(hung_node: tuple[str, list[int]]) -> None:
+    url, hits = hung_node
+    chain = make_chain((url, "http://127.0.0.1:2"), rpc_timeout_seconds=1)
+    serve(chain, None, status_two)
+    start = time.monotonic()
+    assert await read_status(chain) == 2
+    assert time.monotonic() - start < 2.5 and hits[0] == 1
+
+
+async def test_concurrent_callers_do_not_each_probe_a_hung_unchecked_primary(hung_node: tuple[str, list[int]]) -> None:
+    url, hits = hung_node
+    chain = make_chain((url, "http://127.0.0.1:2"), rpc_timeout_seconds=1)
+    chain._endpoints[0].checked = False
+    serve(chain, None, status_two)
+    start = time.monotonic()
+    assert await asyncio.gather(*(read_status(chain) for _ in range(4))) == [2] * 4
+    assert time.monotonic() - start < 2.5 and hits[0] == 1
+
+
+async def test_a_receipt_poll_that_times_out_fails_over(fast: None) -> None:
+    chain = make_chain(("http://127.0.0.1:1", "http://127.0.0.1:2"))
+    node = WriteNode()
+
+    def primary(method: str, params: Any) -> Any:
+        if method == "eth_getTransactionReceipt":
+            raise asyncio.TimeoutError()
+        return node(method, params)
+
+    seen = serve(chain, primary, node)
+    tx = await write(chain)
+    assert tx.block_number == 42 and len(node.sent) == 1
+    assert "eth_getTransactionReceipt" in seen[1]
+
+
+def test_providers_do_not_retry_on_their_own() -> None:
+    chain = make_chain(("http://127.0.0.1:1",), rpc_timeout_seconds=7)
+    provider = chain._endpoints[0].w3.provider
+    assert provider.exception_retry_configuration is None
+    assert provider._request_kwargs["timeout"].total == 7

@@ -55,10 +55,10 @@ did_kanon:
   # allow_insecure_rpc: true  # plain http to a non loopback host, private networks only (http://besu:8545)
 ```
 
-The same settings can come from `KANON_CHAIN_ID`, `KANON_RPC_URLS` (comma separated), `KANON_RESOLVER_REGISTRY`, `KANON_VDR`, `KANON_OPERATOR_KEY`, `KANON_ORG_ID`, `KANON_KEY_BACKEND`, `KANON_KEY_PREFIX`, `KANON_KEY_AWS_REGION`, `KANON_KEY_AWS_ENDPOINT`, `KANON_KEY_VAULT_URL`, `KANON_VER001`, `KANON_BATCH_INTERVAL_S` and `KANON_ALLOW_INSECURE_RPC`.
+The same settings can come from `KANON_CHAIN_ID`, `KANON_RPC_URLS` (comma separated), `KANON_RESOLVER_REGISTRY`, `KANON_VDR`, `KANON_OPERATOR_KEY`, `KANON_ORG_ID`, `KANON_KEY_BACKEND`, `KANON_KEY_PREFIX`, `KANON_KEY_AWS_REGION`, `KANON_KEY_AWS_ENDPOINT`, `KANON_KEY_VAULT_URL`, `KANON_VER001`, `KANON_BATCH_INTERVAL_S`, `KANON_RPC_TIMEOUT_SECONDS` and `KANON_ALLOW_INSECURE_RPC`.
 
 - `rpc_urls` must be `https`, or `http` to a loopback host. A compose network that reaches Besu over plain `http://besu:8545` needs `allow_insecure_rpc: true`, and the plugin logs a warning at startup. Every read trusts the RPC answer, so a plain http hop off a private network lets anyone on the path change it.
-- With several `rpc_urls` every call tries them in order. One that fails, or whose head is more than 30 s old, goes to the back for 30 s, so a recovered primary is used again.
+- With several `rpc_urls` every call tries them in order. One that fails, or whose head is more than 30 s old, goes to the back for 30 s, so a recovered primary is used again. Each request gives up after `rpc_timeout_seconds` (default 10) and is never retried on the same endpoint, so a hung endpoint costs one timeout before the next one is tried.
 - The Azure key backend needs the Key Vault secret permissions Get, List and Set (or the "Key Vault Secrets Officer" role). AWS needs `GetSecretValue`, `DescribeSecret`, `CreateSecret`, `PutSecretValue` and `TagResource`. An error while checking whether a tenant has a key fails `POST /key`, it never creates a second key over the first.
 
 - Registry addresses are never configured. They come from `resolver registry -> infoOf(vdr) -> registries()` and are cached for at most 60 seconds. A config that carries an address book or registry address fails at startup.
