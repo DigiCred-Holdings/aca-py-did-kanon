@@ -14,7 +14,7 @@ import aiohttp
 import pytest
 from acapy_agent.anoncreds.issuer import AnonCredsIssuer
 from acapy_agent.protocols.issue_credential.v2_0.formats.anoncreds.handler import AnonCredsCredFormatHandler
-from acapy_agent.protocols.issue_credential.v2_0.manager import V20CredManager
+from acapy_agent.protocols.issue_credential.v2_0.manager import V20CredManager, V20CredManagerError
 from acapy_agent.protocols.issue_credential.v2_0.message_types import CRED_20_OFFER, CRED_20_REQUEST
 from acapy_agent.protocols.issue_credential.v2_0.messages.cred_offer import V20CredOffer
 from acapy_agent.protocols.issue_credential.v2_0.messages.cred_request import V20CredRequest
@@ -24,7 +24,7 @@ from aiohttp import web
 from anoncreds import CredentialDefinition, CredentialOffer, CredentialRequest, create_link_secret, generate_nonce
 
 from did_kanon.v2_0.anoncreds.registry import KanonAnonCredsRegistry
-from did_kanon.v2_0.errors import KanonError, KanonWriteRejected
+from did_kanon.v2_0.revocation import listener as listener_module
 from did_kanon.v2_0.identifiers import build_object_id, uuid_to_hex16
 from did_kanon.v2_0.revocation.records import KanonLeafRecord
 from did_kanon.v2_0.service import KanonService
@@ -215,7 +215,7 @@ async def test_f46_a_request_naming_another_cred_def_is_refused_before_issuance(
         manager = V20CredManager(org.profile)
         message = await request_message(org.profile, objs.cred_def_id, V["holders"][0]["entropy"], forged)
         record = await manager.receive_request(message, type("C", (), {"connection_id": "conn-1"})(), None)  # type: ignore[arg-type]
-        with pytest.raises(KanonWriteRejected):
+        with pytest.raises(V20CredManagerError, match="credential request names cred def"):
             await manager.issue_credential(record)
         async with org.profile.session() as session:
             assert await KanonLeafRecord.retrieve(session, record.cred_ex_id) is None
@@ -226,8 +226,12 @@ async def test_f46_a_request_naming_another_cred_def_is_refused_before_issuance(
         await org.service.close()
 
 
-async def test_f43_a_garbage_rpc_answer_blocks_issuance_and_a_retry_issues_with_a_leaf(harness: Harness, proxy: FaultProxy) -> None:
-    org = await new_org(harness, "F43 garbage rpc")
+@pytest.mark.parametrize("garbage", [2, 100], ids=["blip", "outage"])
+async def test_f43_a_garbage_rpc_answer_blocks_issuance_and_a_retry_issues_with_a_leaf(
+    harness: Harness, proxy: FaultProxy, monkeypatch: pytest.MonkeyPatch, garbage: int
+) -> None:
+    monkeypatch.setattr(listener_module, "PREPARE_RETRY_DELAYS_S", (0.1, 0.1))
+    org = await new_org(harness, f"F43 garbage rpc {garbage}")
     await org.service.close()
     org.service = harness.service(org.uuid, org.admin, batch_interval_s=3600, rpc_urls=[proxy.url])
     try:
@@ -238,21 +242,24 @@ async def test_f43_a_garbage_rpc_answer_blocks_issuance_and_a_retry_issues_with_
         record = await manager.receive_request(message, type("C", (), {"connection_id": "conn-1"})(), None)  # type: ignore[arg-type]
         hits = {"n": 0}
 
-        def two_garbage_calls(call: dict[str, Any]) -> Optional[web.Response]:
-            if call.get("method") == "eth_call" and hits["n"] < 2:
+        def garbage_calls(call: dict[str, Any]) -> Optional[web.Response]:
+            if call.get("method") == "eth_call" and hits["n"] < garbage:
                 hits["n"] += 1
                 return html(call)
             return None
 
-        proxy.rule = two_garbage_calls
-        with pytest.raises(KanonError):
-            await manager.issue_credential(record)
-        proxy.rule = None
-        assert hits["n"] >= 1
-        async with org.profile.session() as session:
-            assert (await V20CredExRecord.retrieve_by_id(session, record.cred_ex_id)).state == V20CredExRecord.STATE_REQUEST_RECEIVED
+        proxy.rule = garbage_calls
+        if garbage > 2:
+            with pytest.raises(V20CredManagerError, match="pre-issue check failed"):
+                await manager.issue_credential(record)
+            proxy.rule = None
+            assert hits["n"] == 3
+            async with org.profile.session() as session:
+                stored = await V20CredExRecord.retrieve_by_id(session, record.cred_ex_id)
+            assert stored.state == V20CredExRecord.STATE_REQUEST_RECEIVED
 
         record, _ = await manager.issue_credential(record)
+        assert hits["n"] >= 2
         rec = await leaf_record(org, record.cred_ex_id)
         assert rec.state == "queued" and rec.leaf is not None
     finally:
