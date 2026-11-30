@@ -1,0 +1,717 @@
+{
+  "valid": [
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d",
+      "kind": "did",
+      "vdr": "ncedu",
+      "orgUuid": "17c4485e-033f-42db-8a1d-2c8934f1b07d",
+      "orgBytes16": "0x17c4485e033f42db8a1d2c8934f1b07d",
+      "did": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d"
+    },
+    {
+      "input": "did:kanon:abc:org:62c1c4a9-b4d8-4060-a878-181bbc9382d2",
+      "kind": "did",
+      "vdr": "abc",
+      "orgUuid": "62c1c4a9-b4d8-4060-a878-181bbc9382d2",
+      "orgBytes16": "0x62c1c4a9b4d84060a878181bbc9382d2",
+      "did": "did:kanon:abc:org:62c1c4a9-b4d8-4060-a878-181bbc9382d2"
+    },
+    {
+      "input": "did:kanon:abcdefghijklmnop:org:c35aeefa-f65a-4b3c-8e19-07ff30062d0c",
+      "kind": "did",
+      "vdr": "abcdefghijklmnop",
+      "orgUuid": "c35aeefa-f65a-4b3c-8e19-07ff30062d0c",
+      "orgBytes16": "0xc35aeefaf65a4b3c8e1907ff30062d0c",
+      "did": "did:kanon:abcdefghijklmnop:org:c35aeefa-f65a-4b3c-8e19-07ff30062d0c"
+    },
+    {
+      "input": "did:kanon:a1b2c3:org:5bd8fe35-05e3-4b8d-aa34-0f20ca8fe842",
+      "kind": "did",
+      "vdr": "a1b2c3",
+      "orgUuid": "5bd8fe35-05e3-4b8d-aa34-0f20ca8fe842",
+      "orgBytes16": "0x5bd8fe3505e34b8daa340f20ca8fe842",
+      "did": "did:kanon:a1b2c3:org:5bd8fe35-05e3-4b8d-aa34-0f20ca8fe842"
+    },
+    {
+      "input": "did:kanon:k12:org:089e0a82-9340-4df7-9641-a7cf2fa1b759",
+      "kind": "did",
+      "vdr": "k12",
+      "orgUuid": "089e0a82-9340-4df7-9641-a7cf2fa1b759",
+      "orgBytes16": "0x089e0a8293404df79641a7cf2fa1b759",
+      "did": "did:kanon:k12:org:089e0a82-9340-4df7-9641-a7cf2fa1b759"
+    },
+    {
+      "input": "did:kanon:orgs:org:76e2c42a-7fd7-4ce2-b27e-bfae742a1e44",
+      "kind": "did",
+      "vdr": "orgs",
+      "orgUuid": "76e2c42a-7fd7-4ce2-b27e-bfae742a1e44",
+      "orgBytes16": "0x76e2c42a7fd74ce2b27ebfae742a1e44",
+      "did": "did:kanon:orgs:org:76e2c42a-7fd7-4ce2-b27e-bfae742a1e44"
+    },
+    {
+      "input": "did:kanon:users:org:4f7fd60b-6b4b-45f0-be0a-de10ad09339e",
+      "kind": "did",
+      "vdr": "users",
+      "orgUuid": "4f7fd60b-6b4b-45f0-be0a-de10ad09339e",
+      "orgBytes16": "0x4f7fd60b6b4b45f0be0ade10ad09339e",
+      "did": "did:kanon:users:org:4f7fd60b-6b4b-45f0-be0a-de10ad09339e"
+    },
+    {
+      "input": "did:kanon:didkanon:org:444a6601-8614-45e6-a344-957a49be69ee",
+      "kind": "did",
+      "vdr": "didkanon",
+      "orgUuid": "444a6601-8614-45e6-a344-957a49be69ee",
+      "orgBytes16": "0x444a6601861445e6a344957a49be69ee",
+      "did": "did:kanon:didkanon:org:444a6601-8614-45e6-a344-957a49be69ee"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d/anoncreds/v0/SCHEMA/cfa6bcc5-e199-4a39-abba-cad23aad87e9",
+      "kind": "object",
+      "vdr": "ncedu",
+      "orgUuid": "17c4485e-033f-42db-8a1d-2c8934f1b07d",
+      "orgBytes16": "0x17c4485e033f42db8a1d2c8934f1b07d",
+      "type": "SCHEMA",
+      "objectUuid": "cfa6bcc5-e199-4a39-abba-cad23aad87e9",
+      "objectBytes16": "0xcfa6bcc5e1994a39abbacad23aad87e9",
+      "did": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d/anoncreds/v0/CLAIM_DEF/d31f5d9a-b7a4-4baf-a8ef-7e17ba73417d",
+      "kind": "object",
+      "vdr": "ncedu",
+      "orgUuid": "17c4485e-033f-42db-8a1d-2c8934f1b07d",
+      "orgBytes16": "0x17c4485e033f42db8a1d2c8934f1b07d",
+      "type": "CLAIM_DEF",
+      "objectUuid": "d31f5d9a-b7a4-4baf-a8ef-7e17ba73417d",
+      "objectBytes16": "0xd31f5d9ab7a44bafa8ef7e17ba73417d",
+      "did": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d/anoncreds/v0/REV_REG_DEF/be486eed-e80a-4460-bf79-12f4703d0d89",
+      "kind": "object",
+      "vdr": "ncedu",
+      "orgUuid": "17c4485e-033f-42db-8a1d-2c8934f1b07d",
+      "orgBytes16": "0x17c4485e033f42db8a1d2c8934f1b07d",
+      "type": "REV_REG_DEF",
+      "objectUuid": "be486eed-e80a-4460-bf79-12f4703d0d89",
+      "objectBytes16": "0xbe486eede80a4460bf7912f4703d0d89",
+      "did": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d"
+    },
+    {
+      "input": "did:kanon:abc:org:62c1c4a9-b4d8-4060-a878-181bbc9382d2/anoncreds/v0/SCHEMA/543b27cd-5703-4ac7-88d1-883b34ba5d6d",
+      "kind": "object",
+      "vdr": "abc",
+      "orgUuid": "62c1c4a9-b4d8-4060-a878-181bbc9382d2",
+      "orgBytes16": "0x62c1c4a9b4d84060a878181bbc9382d2",
+      "type": "SCHEMA",
+      "objectUuid": "543b27cd-5703-4ac7-88d1-883b34ba5d6d",
+      "objectBytes16": "0x543b27cd57034ac788d1883b34ba5d6d",
+      "did": "did:kanon:abc:org:62c1c4a9-b4d8-4060-a878-181bbc9382d2"
+    },
+    {
+      "input": "did:kanon:abc:org:62c1c4a9-b4d8-4060-a878-181bbc9382d2/anoncreds/v0/CLAIM_DEF/05d74a90-32f1-4a09-bf12-3723fda35f5b",
+      "kind": "object",
+      "vdr": "abc",
+      "orgUuid": "62c1c4a9-b4d8-4060-a878-181bbc9382d2",
+      "orgBytes16": "0x62c1c4a9b4d84060a878181bbc9382d2",
+      "type": "CLAIM_DEF",
+      "objectUuid": "05d74a90-32f1-4a09-bf12-3723fda35f5b",
+      "objectBytes16": "0x05d74a9032f14a09bf123723fda35f5b",
+      "did": "did:kanon:abc:org:62c1c4a9-b4d8-4060-a878-181bbc9382d2"
+    },
+    {
+      "input": "did:kanon:abc:org:62c1c4a9-b4d8-4060-a878-181bbc9382d2/anoncreds/v0/REV_REG_DEF/143af413-33ed-4863-8fae-bd7cfff87b63",
+      "kind": "object",
+      "vdr": "abc",
+      "orgUuid": "62c1c4a9-b4d8-4060-a878-181bbc9382d2",
+      "orgBytes16": "0x62c1c4a9b4d84060a878181bbc9382d2",
+      "type": "REV_REG_DEF",
+      "objectUuid": "143af413-33ed-4863-8fae-bd7cfff87b63",
+      "objectBytes16": "0x143af41333ed48638faebd7cfff87b63",
+      "did": "did:kanon:abc:org:62c1c4a9-b4d8-4060-a878-181bbc9382d2"
+    },
+    {
+      "input": "did:kanon:abcdefghijklmnop:org:c35aeefa-f65a-4b3c-8e19-07ff30062d0c/anoncreds/v0/SCHEMA/c35aeefa-f65a-4b3c-8e19-07ff30062d0c",
+      "kind": "object",
+      "vdr": "abcdefghijklmnop",
+      "orgUuid": "c35aeefa-f65a-4b3c-8e19-07ff30062d0c",
+      "orgBytes16": "0xc35aeefaf65a4b3c8e1907ff30062d0c",
+      "type": "SCHEMA",
+      "objectUuid": "c35aeefa-f65a-4b3c-8e19-07ff30062d0c",
+      "objectBytes16": "0xc35aeefaf65a4b3c8e1907ff30062d0c",
+      "did": "did:kanon:abcdefghijklmnop:org:c35aeefa-f65a-4b3c-8e19-07ff30062d0c"
+    },
+    {
+      "input": "did:kanon:k12:org:089e0a82-9340-4df7-9641-a7cf2fa1b759/anoncreds/v0/CLAIM_DEF/76e2c42a-7fd7-4ce2-b27e-bfae742a1e44",
+      "kind": "object",
+      "vdr": "k12",
+      "orgUuid": "089e0a82-9340-4df7-9641-a7cf2fa1b759",
+      "orgBytes16": "0x089e0a8293404df79641a7cf2fa1b759",
+      "type": "CLAIM_DEF",
+      "objectUuid": "76e2c42a-7fd7-4ce2-b27e-bfae742a1e44",
+      "objectBytes16": "0x76e2c42a7fd74ce2b27ebfae742a1e44",
+      "did": "did:kanon:k12:org:089e0a82-9340-4df7-9641-a7cf2fa1b759"
+    },
+    {
+      "input": "did:kanon:a1b2c3:org:5bd8fe35-05e3-4b8d-aa34-0f20ca8fe842/anoncreds/v0/REV_REG_DEF/4f7fd60b-6b4b-45f0-be0a-de10ad09339e",
+      "kind": "object",
+      "vdr": "a1b2c3",
+      "orgUuid": "5bd8fe35-05e3-4b8d-aa34-0f20ca8fe842",
+      "orgBytes16": "0x5bd8fe3505e34b8daa340f20ca8fe842",
+      "type": "REV_REG_DEF",
+      "objectUuid": "4f7fd60b-6b4b-45f0-be0a-de10ad09339e",
+      "objectBytes16": "0x4f7fd60b6b4b45f0be0ade10ad09339e",
+      "did": "did:kanon:a1b2c3:org:5bd8fe35-05e3-4b8d-aa34-0f20ca8fe842"
+    },
+    {
+      "input": "did:kanon:schemas:org:444a6601-8614-45e6-a344-957a49be69ee/anoncreds/v0/SCHEMA/cfa6bcc5-e199-4a39-abba-cad23aad87e9",
+      "kind": "object",
+      "vdr": "schemas",
+      "orgUuid": "444a6601-8614-45e6-a344-957a49be69ee",
+      "orgBytes16": "0x444a6601861445e6a344957a49be69ee",
+      "type": "SCHEMA",
+      "objectUuid": "cfa6bcc5-e199-4a39-abba-cad23aad87e9",
+      "objectBytes16": "0xcfa6bcc5e1994a39abbacad23aad87e9",
+      "did": "did:kanon:schemas:org:444a6601-8614-45e6-a344-957a49be69ee"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d#key-1",
+      "kind": "didUrl",
+      "vdr": "ncedu",
+      "orgUuid": "17c4485e-033f-42db-8a1d-2c8934f1b07d",
+      "orgBytes16": "0x17c4485e033f42db8a1d2c8934f1b07d",
+      "fragment": "key-1",
+      "fragmentBytes32": "0x6b65792d31000000000000000000000000000000000000000000000000000000",
+      "did": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d#a",
+      "kind": "didUrl",
+      "vdr": "ncedu",
+      "orgUuid": "17c4485e-033f-42db-8a1d-2c8934f1b07d",
+      "orgBytes16": "0x17c4485e033f42db8a1d2c8934f1b07d",
+      "fragment": "a",
+      "fragmentBytes32": "0x6100000000000000000000000000000000000000000000000000000000000000",
+      "did": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d#Key_1.v2",
+      "kind": "didUrl",
+      "vdr": "ncedu",
+      "orgUuid": "17c4485e-033f-42db-8a1d-2c8934f1b07d",
+      "orgBytes16": "0x17c4485e033f42db8a1d2c8934f1b07d",
+      "fragment": "Key_1.v2",
+      "fragmentBytes32": "0x4b65795f312e7632000000000000000000000000000000000000000000000000",
+      "did": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d"
+    },
+    {
+      "input": "did:kanon:abc:org:62c1c4a9-b4d8-4060-a878-181bbc9382d2#assert",
+      "kind": "didUrl",
+      "vdr": "abc",
+      "orgUuid": "62c1c4a9-b4d8-4060-a878-181bbc9382d2",
+      "orgBytes16": "0x62c1c4a9b4d84060a878181bbc9382d2",
+      "fragment": "assert",
+      "fragmentBytes32": "0x6173736572740000000000000000000000000000000000000000000000000000",
+      "did": "did:kanon:abc:org:62c1c4a9-b4d8-4060-a878-181bbc9382d2"
+    },
+    {
+      "input": "did:kanon:abc:org:62c1c4a9-b4d8-4060-a878-181bbc9382d2#ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef",
+      "kind": "didUrl",
+      "vdr": "abc",
+      "orgUuid": "62c1c4a9-b4d8-4060-a878-181bbc9382d2",
+      "orgBytes16": "0x62c1c4a9b4d84060a878181bbc9382d2",
+      "fragment": "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef",
+      "fragmentBytes32": "0x4142434445464748494a4b4c4d4e4f505152535455565758595a616263646566",
+      "did": "did:kanon:abc:org:62c1c4a9-b4d8-4060-a878-181bbc9382d2"
+    },
+    {
+      "input": "did:kanon:k12:org:089e0a82-9340-4df7-9641-a7cf2fa1b759#0",
+      "kind": "didUrl",
+      "vdr": "k12",
+      "orgUuid": "089e0a82-9340-4df7-9641-a7cf2fa1b759",
+      "orgBytes16": "0x089e0a8293404df79641a7cf2fa1b759",
+      "fragment": "0",
+      "fragmentBytes32": "0x3000000000000000000000000000000000000000000000000000000000000000",
+      "did": "did:kanon:k12:org:089e0a82-9340-4df7-9641-a7cf2fa1b759"
+    },
+    {
+      "input": "did:kanon:a1b2c3:org:5bd8fe35-05e3-4b8d-aa34-0f20ca8fe842#x.y-z_9",
+      "kind": "didUrl",
+      "vdr": "a1b2c3",
+      "orgUuid": "5bd8fe35-05e3-4b8d-aa34-0f20ca8fe842",
+      "orgBytes16": "0x5bd8fe3505e34b8daa340f20ca8fe842",
+      "fragment": "x.y-z_9",
+      "fragmentBytes32": "0x782e792d7a5f3900000000000000000000000000000000000000000000000000",
+      "did": "did:kanon:a1b2c3:org:5bd8fe35-05e3-4b8d-aa34-0f20ca8fe842"
+    },
+    {
+      "input": "did:kanon:abcdefghijklmnop:org:c35aeefa-f65a-4b3c-8e19-07ff30062d0c#...",
+      "kind": "didUrl",
+      "vdr": "abcdefghijklmnop",
+      "orgUuid": "c35aeefa-f65a-4b3c-8e19-07ff30062d0c",
+      "orgBytes16": "0xc35aeefaf65a4b3c8e1907ff30062d0c",
+      "fragment": "...",
+      "fragmentBytes32": "0x2e2e2e0000000000000000000000000000000000000000000000000000000000",
+      "did": "did:kanon:abcdefghijklmnop:org:c35aeefa-f65a-4b3c-8e19-07ff30062d0c"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d#-",
+      "kind": "didUrl",
+      "vdr": "ncedu",
+      "orgUuid": "17c4485e-033f-42db-8a1d-2c8934f1b07d",
+      "orgBytes16": "0x17c4485e033f42db8a1d2c8934f1b07d",
+      "fragment": "-",
+      "fragmentBytes32": "0x2d00000000000000000000000000000000000000000000000000000000000000",
+      "did": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d"
+    }
+  ],
+  "invalid": [
+    {
+      "input": "",
+      "reason": "empty string"
+    },
+    {
+      "input": "did",
+      "reason": "missing parts"
+    },
+    {
+      "input": "did:kanon",
+      "reason": "missing parts"
+    },
+    {
+      "input": "did:kanon:ncedu",
+      "reason": "missing parts"
+    },
+    {
+      "input": "did:kanon:ncedu:org",
+      "reason": "missing uuid"
+    },
+    {
+      "input": "did:kanon:ncedu:org:",
+      "reason": "empty uuid"
+    },
+    {
+      "input": "did:kanon:org:17c4485e-033f-42db-8a1d-2c8934f1b07d",
+      "reason": "missing vdr name"
+    },
+    {
+      "input": "did:web:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d",
+      "reason": "wrong method"
+    },
+    {
+      "input": "did:kanonx:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d",
+      "reason": "wrong method"
+    },
+    {
+      "input": "did:indy:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d",
+      "reason": "wrong method"
+    },
+    {
+      "input": "DID:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d",
+      "reason": "uppercase scheme"
+    },
+    {
+      "input": "did:Kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d",
+      "reason": "uppercase method"
+    },
+    {
+      "input": "kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d",
+      "reason": "missing did scheme"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17C4485E-033F-42DB-8A1D-2C8934F1B07D",
+      "reason": "uppercase uuid"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07D",
+      "reason": "uppercase character in uuid"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17C4485e-033f-42db-8a1d-2c8934f1b07d",
+      "reason": "uppercase character in uuid"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-8A1d-2c8934f1b07d",
+      "reason": "uppercase character in uuid"
+    },
+    {
+      "input": "did:kanon:ncedu:org:6ba7b810-9dad-11d1-80b4-00c04fd430c8",
+      "reason": "uuid version 1"
+    },
+    {
+      "input": "did:kanon:ncedu:org:018f6b7e-4c2a-7d3b-9e1f-2a3b4c5d6e7f",
+      "reason": "uuid version 7"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-52db-8a1d-2c8934f1b07d",
+      "reason": "uuid version 5"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-32db-8a1d-2c8934f1b07d",
+      "reason": "uuid version 3"
+    },
+    {
+      "input": "did:kanon:ncedu:org:00000000-0000-0000-0000-000000000000",
+      "reason": "nil uuid"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-ca1d-2c8934f1b07d",
+      "reason": "bad uuid variant c"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-7a1d-2c8934f1b07d",
+      "reason": "bad uuid variant 7"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-fa1d-2c8934f1b07d",
+      "reason": "bad uuid variant f"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e033f42db8a1d2c8934f1b07d",
+      "reason": "uuid without dashes"
+    },
+    {
+      "input": "did:kanon:ncedu:org:{17c4485e-033f-42db-8a1d-2c8934f1b07d}",
+      "reason": "uuid in braces"
+    },
+    {
+      "input": "did:kanon:ncedu:org:urn:uuid:17c4485e-033f-42db-8a1d-2c8934f1b07d",
+      "reason": "uuid with urn prefix"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07",
+      "reason": "uuid too short"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d0",
+      "reason": "uuid too long"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b0zd",
+      "reason": "non hex character in uuid"
+    },
+    {
+      "input": "did:kanon:org:0xabababababababababababababababababababababababababababababababab",
+      "reason": "old v1 org DID"
+    },
+    {
+      "input": "did:kanon:user:0xabababababababababababababababababababababababababababababababab",
+      "reason": "old v1 user DID"
+    },
+    {
+      "input": "did:kanon:ncedu:user:17c4485e-033f-42db-8a1d-2c8934f1b07d",
+      "reason": "user DIDs are not part of v2"
+    },
+    {
+      "input": "did:kanon:ncedu:ORG:17c4485e-033f-42db-8a1d-2c8934f1b07d",
+      "reason": "uppercase DID type"
+    },
+    {
+      "input": "did:kanon:ncedu:issuer:17c4485e-033f-42db-8a1d-2c8934f1b07d",
+      "reason": "unknown DID type"
+    },
+    {
+      "input": "did:kanon:org:org:17c4485e-033f-42db-8a1d-2c8934f1b07d",
+      "reason": "reserved vdr name"
+    },
+    {
+      "input": "did:kanon:user:org:17c4485e-033f-42db-8a1d-2c8934f1b07d",
+      "reason": "reserved vdr name"
+    },
+    {
+      "input": "did:kanon:kanon:org:17c4485e-033f-42db-8a1d-2c8934f1b07d",
+      "reason": "reserved vdr name"
+    },
+    {
+      "input": "did:kanon:did:org:17c4485e-033f-42db-8a1d-2c8934f1b07d",
+      "reason": "reserved vdr name"
+    },
+    {
+      "input": "did:kanon:schema:org:17c4485e-033f-42db-8a1d-2c8934f1b07d",
+      "reason": "reserved vdr name"
+    },
+    {
+      "input": "did:kanon:creddef:org:17c4485e-033f-42db-8a1d-2c8934f1b07d",
+      "reason": "reserved vdr name"
+    },
+    {
+      "input": "did:kanon:revreg:org:17c4485e-033f-42db-8a1d-2c8934f1b07d",
+      "reason": "reserved vdr name"
+    },
+    {
+      "input": "did:kanon:ab:org:17c4485e-033f-42db-8a1d-2c8934f1b07d",
+      "reason": "vdr name too short"
+    },
+    {
+      "input": "did:kanon:abcdefghijklmnopq:org:17c4485e-033f-42db-8a1d-2c8934f1b07d",
+      "reason": "vdr name too long"
+    },
+    {
+      "input": "did:kanon:1abc:org:17c4485e-033f-42db-8a1d-2c8934f1b07d",
+      "reason": "vdr name leading digit"
+    },
+    {
+      "input": "did:kanon:NCEDU:org:17c4485e-033f-42db-8a1d-2c8934f1b07d",
+      "reason": "vdr name uppercase"
+    },
+    {
+      "input": "did:kanon:ncEdu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d",
+      "reason": "vdr name uppercase"
+    },
+    {
+      "input": "did:kanon:nc-edu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d",
+      "reason": "vdr name with dash"
+    },
+    {
+      "input": "did:kanon:nc_edu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d",
+      "reason": "vdr name with underscore"
+    },
+    {
+      "input": "did:kanon:nc.edu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d",
+      "reason": "vdr name with dot"
+    },
+    {
+      "input": "did:kanon::org:17c4485e-033f-42db-8a1d-2c8934f1b07d",
+      "reason": "empty vdr name"
+    },
+    {
+      "input": " did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d",
+      "reason": "leading whitespace"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d ",
+      "reason": "trailing whitespace"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d\n",
+      "reason": "trailing newline"
+    },
+    {
+      "input": "did:kanon:ncedu:org: 17c4485e-033f-42db-8a1d-2c8934f1b07d",
+      "reason": "whitespace inside"
+    },
+    {
+      "input": "did:kanon:nc\tedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d",
+      "reason": "tab inside"
+    },
+    {
+      "input": "did:kanon:nc\u0435du:org:17c4485e-033f-42db-8a1d-2c8934f1b07d",
+      "reason": "unicode lookalike (cyrillic e) in vdr name"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485\u0435-033f-42db-8a1d-2c8934f1b07d",
+      "reason": "unicode lookalike (cyrillic e) in uuid"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07\uff44",
+      "reason": "unicode lookalike (fullwidth d) in uuid"
+    },
+    {
+      "input": "did:kanon:ncedu:org:\u200b17c4485e-033f-42db-8a1d-2c8934f1b07d",
+      "reason": "zero width space"
+    },
+    {
+      "input": "did:kan\u043en:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d",
+      "reason": "unicode lookalike (cyrillic o) in method"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d/",
+      "reason": "trailing slash on DID"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d?versionId=1",
+      "reason": "query string on DID"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d:extra",
+      "reason": "extra DID segment"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d/extra",
+      "reason": "unknown path on DID"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d/anoncreds/v0/SCHEMA/cfa6bcc5-e199-4a39-abba-cad23aad87e9/",
+      "reason": "trailing slash on object id"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d/anoncreds/v0/SCHEMA/cfa6bcc5-e199-4a39-abba-cad23aad87e9/extra",
+      "reason": "extra segment after object uuid"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d/anoncreds/v0/SCHEMA/cfa6bcc5-e199-4a39-abba-cad23aad87e9?version=1",
+      "reason": "query string on object id"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d/anoncreds/v0/SCHEMA/cfa6bcc5-e199-4a39-abba-cad23aad87e9#key-1",
+      "reason": "fragment on object id"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d/anoncreds/v0/CLAIM_DEF/d31f5d9a-b7a4-4baf-a8ef-7e17ba73417d#tag",
+      "reason": "fragment on object id"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d/anoncreds/v0/CREDDEF/d31f5d9a-b7a4-4baf-a8ef-7e17ba73417d",
+      "reason": "unknown object type"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d/anoncreds/v0/REV_REG/be486eed-e80a-4460-bf79-12f4703d0d89",
+      "reason": "unknown object type"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d/anoncreds/v0/STATUS_LIST/be486eed-e80a-4460-bf79-12f4703d0d89",
+      "reason": "unknown object type"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d/anoncreds/v0/claim_def/d31f5d9a-b7a4-4baf-a8ef-7e17ba73417d",
+      "reason": "lowercase object type"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d/anoncreds/v0/Schema/cfa6bcc5-e199-4a39-abba-cad23aad87e9",
+      "reason": "mixed case object type"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d/anoncreds/v1/SCHEMA/cfa6bcc5-e199-4a39-abba-cad23aad87e9",
+      "reason": "v1 path instead of v0"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d/anoncreds/V0/SCHEMA/cfa6bcc5-e199-4a39-abba-cad23aad87e9",
+      "reason": "uppercase version"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d/ANONCREDS/v0/SCHEMA/cfa6bcc5-e199-4a39-abba-cad23aad87e9",
+      "reason": "uppercase anoncreds segment"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d/anoncreds/SCHEMA/cfa6bcc5-e199-4a39-abba-cad23aad87e9",
+      "reason": "missing version segment"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d/anoncreds/v0/SCHEMA",
+      "reason": "missing object uuid"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d/anoncreds/v0/SCHEMA/",
+      "reason": "empty object uuid"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d//anoncreds/v0/SCHEMA/cfa6bcc5-e199-4a39-abba-cad23aad87e9",
+      "reason": "double slash"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d/anoncreds/v0/SCHEMA/CFA6BCC5-E199-4A39-ABBA-CAD23AAD87E9",
+      "reason": "uppercase object uuid"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d/anoncreds/v0/CLAIM_DEF/6ba7b810-9dad-11d1-80b4-00c04fd430c8",
+      "reason": "object uuid version 1"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d/anoncreds/v0/REV_REG_DEF/018f6b7e-4c2a-7d3b-9e1f-2a3b4c5d6e7f",
+      "reason": "object uuid version 7"
+    },
+    {
+      "input": "did:kanon:org:0xabababababababababababababababababababababababababababababababab/anoncreds/v0/SCHEMA/cfa6bcc5-e199-4a39-abba-cad23aad87e9",
+      "reason": "object id under old v1 DID"
+    },
+    {
+      "input": "did:kanon:org:org:17c4485e-033f-42db-8a1d-2c8934f1b07d/anoncreds/v0/SCHEMA/cfa6bcc5-e199-4a39-abba-cad23aad87e9",
+      "reason": "object id under reserved vdr name"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d/anoncreds/v0/SCHEMA/cfa6bcc5-e199-4a39-abba-cad23aad87e9 ",
+      "reason": "trailing whitespace on object id"
+    },
+    {
+      "input": "/anoncreds/v0/SCHEMA/cfa6bcc5-e199-4a39-abba-cad23aad87e9",
+      "reason": "object path without DID"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d#",
+      "reason": "empty fragment"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d#aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "reason": "fragment too long"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d#key 1",
+      "reason": "space in fragment"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d#key/1",
+      "reason": "slash in fragment"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d#key%201",
+      "reason": "percent in fragment"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d#key:1",
+      "reason": "colon in fragment"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d#k\u0435y",
+      "reason": "unicode in fragment"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d#a#b",
+      "reason": "two fragments"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d#key?x=1",
+      "reason": "query in fragment"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d?x=1#key",
+      "reason": "query before fragment"
+    },
+    {
+      "input": "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d/#key",
+      "reason": "path before fragment"
+    },
+    {
+      "input": "#key-1",
+      "reason": "fragment without DID"
+    }
+  ],
+  "vdrNames": {
+    "valid": [
+      "abc",
+      "ncedu",
+      "k12",
+      "a1b2c3",
+      "abcdefghijklmnop",
+      "orgs",
+      "schemas",
+      "z99"
+    ],
+    "invalid": [
+      "",
+      "ab",
+      "a",
+      "abcdefghijklmnopq",
+      "1abc",
+      "9ncedu",
+      "Abc",
+      "NCEDU",
+      "nc-edu",
+      "nc_edu",
+      "nc.edu",
+      "nc edu",
+      " abc",
+      "abc ",
+      "nc\u0435du",
+      "nc\u00e9du"
+    ],
+    "reserved": [
+      "org",
+      "user",
+      "kanon",
+      "did",
+      "schema",
+      "creddef",
+      "revreg"
+    ]
+  }
+}

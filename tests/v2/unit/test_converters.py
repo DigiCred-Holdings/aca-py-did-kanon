@@ -1,0 +1,166 @@
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+from typing import Any
+
+import base58
+import pytest
+
+from did_kanon.v2_0.converters import (
+    DidDocumentError,
+    build_did_document,
+    did_document_to_struct,
+    iso8601,
+    status_name,
+)
+from did_kanon.v2_0.identifiers import fragment_to_bytes32
+
+DID = "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d"
+ED_KEY = bytes(range(32))
+SECP_KEY = b"\x02" + bytes(range(1, 33))
+BLS_KEY = bytes(range(96))
+JWK = {"kty": "OKP", "crv": "Ed25519", "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"}
+MULTIKEY = "z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK"
+
+
+def vm(fragment: str, vm_type: int, key: bytes) -> SimpleNamespace:
+    return SimpleNamespace(id=fragment_to_bytes32(fragment), vmType=vm_type, publicKey=key)
+
+
+def chain_doc() -> SimpleNamespace:
+    return SimpleNamespace(
+        verificationMethods=[
+            vm("key-1", 0, ED_KEY),
+            vm("k1", 1, SECP_KEY),
+            vm("bls", 2, BLS_KEY),
+            vm("jwk", 3, json.dumps(JWK, separators=(",", ":")).encode()),
+            vm("multi", 4, MULTIKEY.encode()),
+        ],
+        authentication=[fragment_to_bytes32("key-1")],
+        assertionMethod=[fragment_to_bytes32("key-1"), fragment_to_bytes32("bls")],
+        keyAgreement=[],
+        capabilityInvocation=[fragment_to_bytes32("k1")],
+        capabilityDelegation=[],
+        services=[SimpleNamespace(id=fragment_to_bytes32("didcomm"), serviceType="DIDCommMessaging", endpoint="https://agent.example")],
+    )
+
+
+def test_did_document_builder() -> None:
+    doc = build_did_document(DID, chain_doc())
+    assert doc["@context"] == [
+        "https://www.w3.org/ns/did/v1",
+        "https://w3id.org/security/suites/ed25519-2020/v1",
+        "https://w3id.org/security/suites/secp256k1-2019/v1",
+        "https://w3id.org/security/suites/bls12381-2020/v1",
+        "https://w3id.org/security/suites/jws-2020/v1",
+        "https://w3id.org/security/multikey/v1",
+    ]
+    assert doc["id"] == DID and doc["controller"] == DID
+    vms = {v["id"]: v for v in doc["verificationMethod"]}
+    ed = vms[f"{DID}#key-1"]
+    assert ed["type"] == "Ed25519VerificationKey2020"
+    assert ed["controller"] == DID
+    assert ed["publicKeyMultibase"] == "z" + base58.b58encode(b"\xed\x01" + ED_KEY).decode()
+    assert vms[f"{DID}#k1"]["publicKeyHex"] == SECP_KEY.hex()
+    assert vms[f"{DID}#bls"]["publicKeyMultibase"] == "z" + base58.b58encode(b"\xeb\x01" + BLS_KEY).decode()
+    assert vms[f"{DID}#jwk"]["publicKeyJwk"] == JWK
+    assert vms[f"{DID}#multi"]["publicKeyMultibase"] == MULTIKEY
+    assert doc["authentication"] == [f"{DID}#key-1"]
+    assert doc["assertionMethod"] == [f"{DID}#key-1", f"{DID}#bls"]
+    assert doc["capabilityInvocation"] == [f"{DID}#k1"]
+    assert "keyAgreement" not in doc
+    assert doc["service"] == [{"id": f"{DID}#didcomm", "type": "DIDCommMessaging", "serviceEndpoint": "https://agent.example"}]
+
+
+def test_did_document_only_used_contexts() -> None:
+    d = SimpleNamespace(
+        verificationMethods=[vm("key-1", 0, ED_KEY)],
+        authentication=[],
+        assertionMethod=[],
+        keyAgreement=[],
+        capabilityInvocation=[],
+        capabilityDelegation=[],
+        services=[],
+    )
+    doc = build_did_document(DID, d)
+    assert doc["@context"] == ["https://www.w3.org/ns/did/v1", "https://w3id.org/security/suites/ed25519-2020/v1"]
+    assert "service" not in doc
+
+
+def test_struct_round_trip() -> None:
+    original = chain_doc()
+    doc = build_did_document(DID, original)
+    vms, auth, assertion, agreement, invocation, delegation, services = did_document_to_struct(DID, doc)
+    assert [(v[0], v[1], v[2]) for v in vms] == [
+        (bytes(v.id), v.vmType, bytes(v.publicKey)) for v in original.verificationMethods
+    ]
+    assert auth == original.authentication
+    assert assertion == original.assertionMethod
+    assert agreement == [] and delegation == []
+    assert invocation == original.capabilityInvocation
+    assert services == [(fragment_to_bytes32("didcomm"), "DIDCommMessaging", "https://agent.example")]
+
+
+def test_struct_accepts_relative_ids() -> None:
+    doc: dict[str, Any] = {
+        "verificationMethod": [
+            {"id": "#key-1", "type": "Ed25519VerificationKey2020", "publicKeyBase58": base58.b58encode(ED_KEY).decode()}
+        ],
+        "authentication": ["#key-1"],
+        "service": [{"id": "#oca", "type": "LinkedDomains", "serviceEndpoint": "https://x.example"}],
+    }
+    vms, auth, *_rest, services = did_document_to_struct(DID, doc)
+    assert vms[0] == (fragment_to_bytes32("key-1"), 0, ED_KEY)
+    assert auth == [fragment_to_bytes32("key-1")]
+    assert services[0][0] == fragment_to_bytes32("oca")
+
+
+@pytest.mark.parametrize(
+    "doc",
+    [
+        {},
+        {"verificationMethod": [{"id": "#k", "type": "RsaVerificationKey2018"}]},
+        {"verificationMethod": [{"id": "#k", "type": "Ed25519VerificationKey2020", "publicKeyMultibase": "zabc"}]},
+        {"verificationMethod": [{"id": "#k", "type": "EcdsaSecp256k1VerificationKey2019", "publicKeyHex": "04" + "00" * 32}]},
+        {"verificationMethod": [{"id": "did:kanon:other#k", "type": "Multikey", "publicKeyMultibase": "z1"}]},
+        {"verificationMethod": [{"id": "#bad id", "type": "Multikey", "publicKeyMultibase": "z1"}]},
+        {"verificationMethod": [{"id": "#k", "type": "Multikey", "publicKeyMultibase": "z1"}], "authentication": [{"id": "#e"}]},
+        {"verificationMethod": [{"id": "#k", "type": "Multikey", "publicKeyMultibase": "z1"}], "service": [{"id": "#s", "type": ""}]},
+    ],
+)
+def test_struct_rejects(doc: dict[str, Any]) -> None:
+    with pytest.raises(DidDocumentError):
+        did_document_to_struct(DID, doc)
+
+
+def test_status_and_time() -> None:
+    assert [status_name(i) for i in range(6)] == ["NONE", "PENDING", "APPROVED", "SUSPENDED", "REVOKED", "ARCHIVED"]
+    assert iso8601(0) == "1970-01-01T00:00:00Z"
+    assert iso8601(1795000000) == "2026-11-18T11:06:40Z"
+
+
+PRIVATE_OKP = {**JWK, "d": "nWGxne_9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A"}
+
+
+@pytest.mark.parametrize(
+    "jwk",
+    [PRIVATE_OKP, {"kty": "oct", "k": "c2VjcmV0"}, {"kty": "RSA", "n": "x", "e": "AQAB", "p": "y"}, {"crv": "Ed25519", "x": "a"}],
+    ids=["okp-d", "oct", "rsa-p", "no-kty"],
+)
+def test_f49_jwk_with_private_members_or_no_public_shape_is_refused(jwk: dict[str, Any]) -> None:
+    doc = {"verificationMethod": [{"id": "#jwk", "type": "JsonWebKey2020", "publicKeyJwk": jwk}]}
+    with pytest.raises(DidDocumentError):
+        did_document_to_struct(DID, doc)
+
+
+def test_f49_only_public_jwk_members_are_written() -> None:
+    doc = {"verificationMethod": [{"id": "#jwk", "type": "JsonWebKey2020", "publicKeyJwk": {**JWK, "kid": "k1", "x5u": "https://x"}}]}
+    (vms, *_rest) = did_document_to_struct(DID, doc)
+    assert json.loads(vms[0][2]) == {**JWK, "kid": "k1"}
+
+
+def test_f49_bad_base58_is_a_document_error() -> None:
+    doc = {"verificationMethod": [{"id": "#k", "type": "Ed25519VerificationKey2020", "publicKeyBase58": "0OIl"}]}
+    with pytest.raises(DidDocumentError):
+        did_document_to_struct(DID, doc)

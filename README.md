@@ -1,85 +1,142 @@
 # aca-py-did-kanon
 
-ACA-Py plugin for the **kanon AnonCreds VDR** — adds `did:kanon` DID-method support and an AnonCreds registry backed by the kanon contracts on any EVM chain (Hyperledger Besu, Ethereum, L2s, private rollups).
+ACA-Py plugin for Kanon v2: the `did:kanon` DID method and an AnonCreds registry on the Kanon VDR contracts (a private Besu QBFT chain that hosts many VDRs).
 
-Pairs with the credo-ts side ([`@ajna-inc/kanon`](https://www.npmjs.com/package/@ajna-inc/kanon)) so an ACA-Py issuer and a Credo holder can issue, present, and verify against the same on-chain VDR.
+Client behaviour follows `contracts/docs/v2/CLIENT-SPEC.md`. The id grammar matches `sdk/src/v2/identifiers.ts` and passes every vector in `sdk/test/vectors/identifiers.json`.
+
+The plugin entry point (`did_kanon`) loads `did_kanon.v2_0` only. `did_kanon.v1_0` is the retired v1 code, kept for reference and no longer loaded.
 
 ## What ships
 
 | Module | Role |
 |---|---|
-| `did_kanon.v1_0.did` | `KanonDIDRegistrar`, `KanonDIDResolver` for `did:kanon:org:0x<32>` and `did:kanon:user:0x<32>` |
-| `did_kanon.v1_0.anoncreds.registry` | `KanonAnonCredsRegistry` — registers + resolves schemas, cred-defs, and per-credential status against the kanon contracts |
-| `did_kanon.v1_0.contracts` | typed handles for the seven kanon registries + a shared connection pool keyed on RPC URL |
-| `did_kanon.v1_0.zk` | Tier-2 prover (Groth16 + Poseidon Merkle tree + witness) |
-| `did_kanon.v1_0.cred_id_hash` | canonical `kanonCredId` attribute hash — interoperable with the credo-ts plugin |
-| `did_kanon.v1_0.identifiers` | DID + AnonCreds resource-id parsing / building |
-| `did_kanon.v1_0.routes` | admin HTTP routes (org register/approve, did mint, status set/get) |
+| `did_kanon.v2_0.identifiers` | `did:kanon:<vdr>:org:<uuid>` and `<did>/anoncreds/v0/<TYPE>/<uuid>` parse and build |
+| `did_kanon.v2_0.config` | `{chain_id, rpc_urls, resolver_registry, vdr}` plus signer settings |
+| `did_kanon.v2_0.contracts` | ABIs, RPC failover, chain id check, resolver registry to VDR registries lookup |
+| `did_kanon.v2_0.keys` | signing keys: one shared operator key, or one key per tenant in AWS Secrets Manager or Azure Key Vault |
+| `did_kanon.v2_0.did` | `KanonDIDResolver` (doc plus `kanon` metadata) and the org DID registrar |
+| `did_kanon.v2_0.anoncreds.registry` | `BaseAnonCredsResolver` and `BaseAnonCredsRegistrar` for schemas and cred defs |
+| `did_kanon.v2_0.anoncreds.verifier` | VER-001 and VER-002 checks on every AnonCreds presentation |
+| `did_kanon.v2_0.revocation` | KNR-2 revocation: Poseidon, encoding, leaf records, issuance capture, batcher, VER-002 |
+| `did_kanon.v2_0.routes` | admin routes for the org DID, membership and KNR-2 revocation |
 
 ## Install
 
 ```bash
-pip install -e /path/to/aca-py-did-kanon
+pip install "did_kanon @ file:///path/to/aca-py-did-kanon"
+pip install "did_kanon[aws]"     # per tenant keys in AWS Secrets Manager
+pip install "did_kanon[azure]"   # per tenant keys in Azure Key Vault
 ```
 
-## Configure
+The base install needs only `web3`, `eth-account` and `base58` next to ACA-Py 1.6. The `zk` extra pulls the Groth16 and Poseidon packages that only the retired v1 package used.
 
-Add the plugin to the ACA-Py startup args:
+## Configure
 
 ```yaml
 plugin:
   - did_kanon
 ```
 
-And a `plugin-config.yml` entry:
-
 ```yaml
 did_kanon:
-  rpc_url: https://besu.example.com
-  # Either: single on-chain directory (resolves all 7 registries internally) ─
-  address_book: "0x…"
-  # Or: an inline deployment block of registry addresses + chainId.
-  # deployment:
-  #   chainId: 1947
-  #   addresses:
-  #     OrganizationRegistry: "0x…"
-  #     DIDRegistry: "0x…"
-  #     SchemaRegistry: "0x…"
-  #     CredentialDefinitionRegistry: "0x…"
-  #     MerkleStateRegistry: "0x…"
-  #     Halo2VerifierRegistry: "0x…"
-  #     AnonCredsStatusRegistry: "0x…"
-  # Issuer org id (bytes32 as 0x<64 hex>) — only required for issuer agents.
-  org_id: "0x…"
-  # The operator's private key — fund this address with native gas before startup.
-  operator_key: "${BESU_AJNA_DEPLOYER_KEY}"
-  # auto_issuer=true tracks credential issuance on-chain when issuance finalises.
-  auto_issuer: true
+  chain_id: 1947
+  rpc_urls: ["https://rpc-a.example", "https://rpc-b.example"]
+  resolver_registry: "0x..."
+  vdr: ncedu
+  # Single tenant: one operator key and its org.
+  operator_key: "${KANON_OPERATOR_KEY}"
+  org_id: 17c4485e-033f-42db-8a1d-2c8934f1b07d
+  # Multi tenant: one key per wallet. The org is read from the chain with orgOf(address).
+  # key_backend: aws          # or azure
+  # key_prefix: kanon/operator/
+  # vault_url: https://<vault>.vault.azure.net   # azure only
+  ver001: reject              # "warn" is for tests only, it also relaxes VER-002
+  batch_interval_s: 5         # KNR-2 leaf insert batching
+  # allow_insecure_rpc: true  # plain http to a non loopback host, private networks only (http://besu:8545)
 ```
+
+The same settings can come from `KANON_CHAIN_ID`, `KANON_RPC_URLS` (comma separated), `KANON_RESOLVER_REGISTRY`, `KANON_VDR`, `KANON_OPERATOR_KEY`, `KANON_ORG_ID`, `KANON_KEY_BACKEND`, `KANON_KEY_PREFIX`, `KANON_KEY_AWS_REGION`, `KANON_KEY_AWS_ENDPOINT`, `KANON_KEY_VAULT_URL`, `KANON_VER001`, `KANON_BATCH_INTERVAL_S` and `KANON_ALLOW_INSECURE_RPC`.
+
+- `rpc_urls` must be `https`, or `http` to a loopback host. A compose network that reaches Besu over plain `http://besu:8545` needs `allow_insecure_rpc: true`, and the plugin logs a warning at startup. Every read trusts the RPC answer, so a plain http hop off a private network lets anyone on the path change it.
+- With several `rpc_urls` every call tries them in order. One that fails, or whose head is more than 30 s old, goes to the back for 30 s, so a recovered primary is used again.
+- The Azure key backend needs the Key Vault secret permissions Get, List and Set (or the "Key Vault Secrets Officer" role). AWS needs `GetSecretValue`, `DescribeSecret`, `CreateSecret`, `PutSecretValue` and `TagResource`. An error while checking whether a tenant has a key fails `POST /key`, it never creates a second key over the first.
+
+- Registry addresses are never configured. They come from `resolver registry -> infoOf(vdr) -> registries()` and are cached for at most 60 seconds. A config that carries an address book or registry address fails at startup.
+- Without a key the plugin is read only.
+- One org is one district. Its schools share the district DID and its signing key. The chain allows one org per address, so each tenant maps to exactly one org and a district runs as one tenant.
+- The env backend is single tenant only. A multitenant agent (`multitenant.enabled`) with `key_backend: env` and an `operator_key` fails at startup, since every tenant would sign as the same org. Use `aws` or `azure`, or drop `operator_key` for read only mode.
+- Writes go to the configured VDR and need it to be active. Reads work for any VDR named in an id.
+- The issuer of every write is the signer's org. A schema or cred def whose `issuerId` is another DID is rejected.
+- Governed schemas, orgs, grants and every status change, DID status included, go through VDR governance proposals. The plugin has no routes for them.
+- A new org DID is `PENDING` until VDR governance approves it with `setDidStatus` (while the VDR setting `didApprovalRequired` is on, the default). `POST /did` reports `did_status`. The org admin can still rotate keys with `PUT /did` while the DID is `PENDING` or `APPROVED`. There is no deactivate: ask VDR governance to archive or revoke the DID. A cred def needs the DID `APPROVED`.
+- Revocation is KNR-2 (`contracts/docs/v2/REVOCATION.md`), not native AnonCreds. No rev reg defs, status lists or tails files.
+
+## Admin routes
+
+All under `/did-kanon/v2`, tenant authenticated.
+
+| Route | What it does |
+|---|---|
+| `GET /config` | settings without secrets |
+| `GET /key`, `POST /key` | signing address, create or import a per tenant key. Importing a different key over an existing one returns 409 `keyExists` unless the body sets `replace: true`. Importing the key the tenant already holds returns its address |
+| `GET /org` | the signer's org from the chain |
+| `POST /did`, `PUT /did` | register the org DID (`PENDING`), rotate keys (org admin) |
+| `POST /org/members`, `DELETE /org/members/{address}` | invite or remove a member (org admin) |
+| `POST /org/accept`, `POST /org/leave` | accept an invite, leave the org |
+| `POST /org/admin`, `DELETE /org/admin` | offer the admin role to another account, or withdraw the offer (org admin) |
+| `POST /org/admin/accept` | `{org_id}`, take the admin role offered to this tenant's key |
+| `POST /presentations/{pres_ex_id}/check` | diagnostic: VER-001 and VER-002 on a received `anoncreds` presentation. `ok` is true only when ACA-Py verified the proof and both checks pass. Details are under `ver001` and `ver002` |
+| `POST /revocation/revoke` | `{cred_ex_ids}` or `{cred_def_id, indices}`, works in any org, DID or cred def status and while paused |
+| `POST /revocation/reissue` | `{cred_ex_id}`, revokes the old credential before the new offer goes out |
+| `POST /revocation/flush` | queues every leaf of this tenant not inserted yet, for example after a restart |
+| `GET /revocation/{cred_ex_id}` | `{index, leaf, state, txs, error, onChainLeafIsZero}` |
+| `GET /revocation/registry/{id}` | `registryOf` for a `CLAIM_DEF` id, or the `KANON_NONREV_V2` registry for a `REV_REG_DEF` id |
+| `POST /proof-request/prepare` | `{proof_request}`, adds the `kanon_nonrev` referent VER-002 needs |
+
+## KNR-2 revocation
+
+- Create a revocable cred def with `support_revocation=false` and `options.kanon_revocable=true`. The plugin refuses `support_revocation=true`, a value with a `revocation` key, and a revocable schema with more than 16 attributes. It registers a new `revRegId` in the same `registerCredDef` call.
+- The leaf record is keyed on the cred def of the issuer's offer, which is what ACA-Py issues under. A credential request that names another cred def is refused before issuance (`kanon::revocation::failed`).
+- The holder puts `kanon:hc1:<hex64 commitment>` in the credential request `entropy`. A request without it is stored `unbound` and the plugin emits the `kanon::revocation::unbound` webhook event (topic `kanon_revocation`). Issuance is not blocked, but that credential never passes a Kanon verifier.
+- Every chain read (is the cred def revocable, its attribute names) runs before the original `issue_credential`. If one fails, or anything else in that step raises, issuance is refused with the exchange still at `request-received`, the plugin emits `kanon::revocation::failed`, and the issuer retries later. So a revocable credential never goes out without its leaf record.
+- The plugin wraps `V20CredManager.receive_request` and `issue_credential`. ACA-Py strips `cred_request` and `cred_issue` from the event payloads unless `debug.webhooks` is on, so the event payload alone cannot carry the entropy.
+- One batcher per tenant and cred def sends `insertLeaves` every `batch_interval_s` or at 200 queued leaves, and emits `kanon::revocation::registered`. A retry after a lost receipt hits `DuplicateLeaf`, which carries the index, so the leaf is never added twice. Each record is flagged `insert_unconfirmed` before its insert is sent, and the flag is cleared only when the leaf's index is known or the insert was refused. A crash, a cancel or an RPC error after the send therefore leaves the flag in storage.
+- Revoking a queued record looks its leaf up with `leafIndexOf` first. A flagged leaf that is not there yet is inserted and then revoked, so it beats a pending insert. A batcher that learns where a leaf landed never turns a revoked record active again, it revokes the new index. When the client refuses the write (VDR inactive, no key), the record is stored `revoked` with `insert_unconfirmed` still set and `error` "insert unconfirmed and writes refused, retry the revoke". Retry the revoke once writes work again.
+- Revoke goes out at once in chunks of 32. A not yet issued credential is dropped and never gets a leaf.
+- After a restart the plugin queues the leaves left over: for the base wallet at startup, for a tenant on its first issuance or revocation call, or on `POST /revocation/flush`. Call that route per tenant at CrMS startup so a quiet tenant does not wait. It also builds the leaf of a credential that went out right before a crash. When that exchange record is already gone (auto-remove), the leaf cannot be built, so the record gets an `error` and the plugin emits `kanon::revocation::failed` once.
+- One ACA-Py process owns a signer key. The batcher lock and the nonce handling are per process, so do not run two replicas that sign with the same tenant key.
+- The Azure key backend has no create-if-absent call, so its no-overwrite check is a read then a write guarded by an in-process lock. Two replicas creating or importing a key for the same tenant at once can both write, and the last one wins. Run one replica per tenant key.
+
+## VER-001 and VER-002
+
+After the AnonCreds proof passes, the plugin reads the latest block once and rejects the presentation if it is more than 30 s old. Every VER-001 and VER-002 read then runs at that block, on the RPC endpoint that served it. Every `did:kanon` cred def in the presentation must have `authorization(...).authorized == true` and an active VDR, and each `identifiers[i].schema_id` must be the schema the cred def's chain record names (the holder can edit `schema_id` and anoncreds-rs checks schema restrictions against it). A `did:kanon` schema id with a cred def of another method fails too. Otherwise the presentation is rejected and the result carries `kanon_ver001::<reason>` messages. `authorized` includes the issuer org DID layer (`did`). A profile that has no Kanon service bound rejects every `did:kanon` presentation (`kanon_ver001::did:kanon plugin not configured for this profile`).
+
+VER-002 then runs for every `did:kanon` cred def whose `revRegId` is set, whatever the proof request declared. It needs the `kanon_nonrev` referent and its value, recomputes the reveal digest from the CL proof and calls `verifyNonRevocation` with `eth_call` at the same block with 1,000,000 gas. On `ROOT_NOT_ACCEPTED` it waits up to 6 s for a newer fresh head and checks again there. Failures are `kanon_ver002::<reason>::<cred_def_id>` with reason `kanon_rev_missing`, `kanon_rev_unbindable`, `kanon_rev_binding`, `kanon_rev_rpc`, `kanon_rev_stale` or `kanon_rev_invalid`. The `ver001` mode applies to both checks.
+
+ACA-Py 1.6 has no injectable hook for this: the present-proof v2 `anoncreds` format handler builds `AnonCredsVerifier(profile)` directly. The plugin wraps `AnonCredsVerifier.verify_presentation` at setup, which covers present-proof v2 with the `anoncreds` format. It also wraps `verify_presentation_w3c`, the DIF `DataIntegrityProof` path. A W3C presentation cannot carry `kanon_nonrev`, so it runs VER-001 and fails VER-002 with `kanon_rev_missing` for every revocable `did:kanon` cred def. The `indy` format cannot carry `did:kanon` ids (ACA-Py rejects them as non indy ids and indy-vdr cannot resolve them), so it fails closed. `did:kanon` presentations must use the `anoncreds` format.
 
 ## Tests
 
 ```bash
 pip install -e ".[dev]"
-pytest
+pytest                      # unit tests, chain tests are skipped
 ```
 
-## Resource id format
+Chain tests run against a local hardhat node with the v2 contracts deployed:
 
-Schemas and cred-defs are stored as DID URLs under the issuer DID — the standard AnonCreds v0/v1 resource-path shape, so the on-chain bytes32 key matches what `did:indy` and `did:cheqd` would produce structurally:
-
+```bash
+cd <contracts> && npx hardhat node --port 8622
+KANON_LOCAL_RPC=http://127.0.0.1:8622 npx hardhat run scripts/v2/deploy-local.ts --network localhost
+KANON_V2_RPC=http://127.0.0.1:8622 KANON_V2_DEPLOYMENT=<contracts>/deployments/v2/31337.json pytest
+KANON_V2_RPC=http://127.0.0.1:8622 KANON_V2_DEPLOYMENT=<contracts>/deployments/v2/31337.json \
+  python -m tests.v2.e2e.run_anoncreds_interop_v2
 ```
-did:kanon:org:0x<64 hex>/anoncreds/v0/SCHEMA/<name>/<version>
-did:kanon:org:0x<64 hex>/anoncreds/v0/CLAIM_DEF/<schemaTag>/<tag>
-```
 
-The on-chain key is `keccak256(utf8(resource_id))`. Both the credo-ts plugin and this plugin compute the same value, so each one resolves objects the other writes.
+The contracts repo's `localhost` network points at port 8545. For another port, add `url: process.env.KANON_LOCAL_RPC` to that entry in a local copy of `hardhat.config.ts`, since the governance helper passes the RPC that way. Orgs, governed schemas, grants and status changes are set up through VDR governance proposals by `tests/v2/integration/hardhat/kanon_gov.ts`, which reuses `proposeAndExecute` from the contracts `scripts/v2/lib.ts`.
 
-## Related repos
+`scripts/copy_abis.py <contracts>` refreshes the ABI files from compiled contracts. `tests/v2/data/identifiers.json` and `tests/v2/data/revocation-v2.json` are copies of the sdk vectors. The chain tests reuse the vector org and cred def ids, so start each run from a fresh node. `test_revocation.py` verifies the vectors' dev Groth16 proof against the deployed `KanonNrVerifierV2`, so the vector copy must come from the same circuit build as the contracts.
 
-- Contracts: [`contracts`](https://github.com/didkanon/contracts)
-- TypeScript SDK: [`sdk`](https://github.com/didkanon/sdk) — published as `@ajna-inc/kanon-sdk`
-- Credo-ts plugin: [`credo-ts-kanon`](https://github.com/didkanon/credo-ts-kanon) — published as `@ajna-inc/kanon`
+The v1 tests under `tests/unit` need the `zk` extra and are not in the default test path.
 
 ## License
 

@@ -1,0 +1,1153 @@
+[
+ {
+  "inputs": [],
+  "stateMutability": "nonpayable",
+  "type": "constructor"
+ },
+ {
+  "inputs": [],
+  "name": "AccessControlBadConfirmation",
+  "type": "error"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "address",
+    "name": "account",
+    "type": "address"
+   },
+   {
+    "internalType": "bytes32",
+    "name": "neededRole",
+    "type": "bytes32"
+   }
+  ],
+  "name": "AccessControlUnauthorizedAccount",
+  "type": "error"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "address",
+    "name": "target",
+    "type": "address"
+   }
+  ],
+  "name": "AddressEmptyCode",
+  "type": "error"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes16",
+    "name": "issuerOrgId",
+    "type": "bytes16"
+   },
+   {
+    "internalType": "bytes16",
+    "name": "credDefId",
+    "type": "bytes16"
+   }
+  ],
+  "name": "CredDefExists",
+  "type": "error"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes16",
+    "name": "issuerOrgId",
+    "type": "bytes16"
+   },
+   {
+    "internalType": "bytes16",
+    "name": "credDefId",
+    "type": "bytes16"
+   }
+  ],
+  "name": "CredDefNotFound",
+  "type": "error"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes16",
+    "name": "orgId",
+    "type": "bytes16"
+   }
+  ],
+  "name": "DidNotApproved",
+  "type": "error"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "address",
+    "name": "implementation",
+    "type": "address"
+   }
+  ],
+  "name": "ERC1967InvalidImplementation",
+  "type": "error"
+ },
+ {
+  "inputs": [],
+  "name": "ERC1967NonPayable",
+  "type": "error"
+ },
+ {
+  "inputs": [],
+  "name": "EnforcedPause",
+  "type": "error"
+ },
+ {
+  "inputs": [],
+  "name": "ExpectedPause",
+  "type": "error"
+ },
+ {
+  "inputs": [],
+  "name": "FailedCall",
+  "type": "error"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes16",
+    "name": "ownerOrgId",
+    "type": "bytes16"
+   },
+   {
+    "internalType": "bytes16",
+    "name": "schemaId",
+    "type": "bytes16"
+   },
+   {
+    "internalType": "bytes16",
+    "name": "issuerOrgId",
+    "type": "bytes16"
+   }
+  ],
+  "name": "GrantNotApproved",
+  "type": "error"
+ },
+ {
+  "inputs": [],
+  "name": "InvalidInitialization",
+  "type": "error"
+ },
+ {
+  "inputs": [],
+  "name": "InvalidTag",
+  "type": "error"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "enum KanonTypes.Status",
+    "name": "from",
+    "type": "uint8"
+   },
+   {
+    "internalType": "enum KanonTypes.Status",
+    "name": "to",
+    "type": "uint8"
+   }
+  ],
+  "name": "InvalidTransition",
+  "type": "error"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes16",
+    "name": "uuid",
+    "type": "bytes16"
+   }
+  ],
+  "name": "InvalidUuid",
+  "type": "error"
+ },
+ {
+  "inputs": [],
+  "name": "InvalidValue",
+  "type": "error"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes16",
+    "name": "orgId",
+    "type": "bytes16"
+   }
+  ],
+  "name": "MissingCapability",
+  "type": "error"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "address",
+    "name": "caller",
+    "type": "address"
+   }
+  ],
+  "name": "NotAuthorized",
+  "type": "error"
+ },
+ {
+  "inputs": [],
+  "name": "NotInitializing",
+  "type": "error"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes16",
+    "name": "orgId",
+    "type": "bytes16"
+   },
+   {
+    "internalType": "address",
+    "name": "caller",
+    "type": "address"
+   }
+  ],
+  "name": "NotOrgMember",
+  "type": "error"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes16",
+    "name": "orgId",
+    "type": "bytes16"
+   }
+  ],
+  "name": "OrgNotApproved",
+  "type": "error"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes16",
+    "name": "issuerOrgId",
+    "type": "bytes16"
+   },
+   {
+    "internalType": "bytes16",
+    "name": "revRegId",
+    "type": "bytes16"
+   }
+  ],
+  "name": "RevRegIdTaken",
+  "type": "error"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes16",
+    "name": "ownerOrgId",
+    "type": "bytes16"
+   },
+   {
+    "internalType": "bytes16",
+    "name": "schemaId",
+    "type": "bytes16"
+   }
+  ],
+  "name": "SchemaNotApproved",
+  "type": "error"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes16",
+    "name": "ownerOrgId",
+    "type": "bytes16"
+   },
+   {
+    "internalType": "bytes16",
+    "name": "schemaId",
+    "type": "bytes16"
+   }
+  ],
+  "name": "SchemaNotFound",
+  "type": "error"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "uint256",
+    "name": "count",
+    "type": "uint256"
+   },
+   {
+    "internalType": "uint256",
+    "name": "max",
+    "type": "uint256"
+   }
+  ],
+  "name": "TooManyAttributesForRevocation",
+  "type": "error"
+ },
+ {
+  "inputs": [],
+  "name": "UUPSUnauthorizedCallContext",
+  "type": "error"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes32",
+    "name": "slot",
+    "type": "bytes32"
+   }
+  ],
+  "name": "UUPSUnsupportedProxiableUUID",
+  "type": "error"
+ },
+ {
+  "inputs": [],
+  "name": "ZeroRoleHolder",
+  "type": "error"
+ },
+ {
+  "anonymous": false,
+  "inputs": [
+   {
+    "indexed": true,
+    "internalType": "bytes16",
+    "name": "issuerOrgId",
+    "type": "bytes16"
+   },
+   {
+    "indexed": true,
+    "internalType": "bytes16",
+    "name": "credDefId",
+    "type": "bytes16"
+   },
+   {
+    "indexed": false,
+    "internalType": "bytes16",
+    "name": "schemaOwnerOrgId",
+    "type": "bytes16"
+   },
+   {
+    "indexed": false,
+    "internalType": "bytes16",
+    "name": "schemaId",
+    "type": "bytes16"
+   },
+   {
+    "indexed": false,
+    "internalType": "string",
+    "name": "tag",
+    "type": "string"
+   },
+   {
+    "indexed": false,
+    "internalType": "bytes32",
+    "name": "valueHash",
+    "type": "bytes32"
+   },
+   {
+    "indexed": false,
+    "internalType": "bytes16",
+    "name": "revRegId",
+    "type": "bytes16"
+   }
+  ],
+  "name": "CredDefRegistered",
+  "type": "event"
+ },
+ {
+  "anonymous": false,
+  "inputs": [
+   {
+    "indexed": true,
+    "internalType": "bytes16",
+    "name": "issuerOrgId",
+    "type": "bytes16"
+   },
+   {
+    "indexed": true,
+    "internalType": "bytes16",
+    "name": "credDefId",
+    "type": "bytes16"
+   },
+   {
+    "indexed": false,
+    "internalType": "enum KanonTypes.Status",
+    "name": "from",
+    "type": "uint8"
+   },
+   {
+    "indexed": false,
+    "internalType": "enum KanonTypes.Status",
+    "name": "to",
+    "type": "uint8"
+   }
+  ],
+  "name": "CredDefStatusChanged",
+  "type": "event"
+ },
+ {
+  "anonymous": false,
+  "inputs": [
+   {
+    "indexed": false,
+    "internalType": "uint64",
+    "name": "version",
+    "type": "uint64"
+   }
+  ],
+  "name": "Initialized",
+  "type": "event"
+ },
+ {
+  "anonymous": false,
+  "inputs": [
+   {
+    "indexed": false,
+    "internalType": "address",
+    "name": "account",
+    "type": "address"
+   }
+  ],
+  "name": "Paused",
+  "type": "event"
+ },
+ {
+  "anonymous": false,
+  "inputs": [
+   {
+    "indexed": true,
+    "internalType": "bytes32",
+    "name": "role",
+    "type": "bytes32"
+   },
+   {
+    "indexed": true,
+    "internalType": "bytes32",
+    "name": "previousAdminRole",
+    "type": "bytes32"
+   },
+   {
+    "indexed": true,
+    "internalType": "bytes32",
+    "name": "newAdminRole",
+    "type": "bytes32"
+   }
+  ],
+  "name": "RoleAdminChanged",
+  "type": "event"
+ },
+ {
+  "anonymous": false,
+  "inputs": [
+   {
+    "indexed": true,
+    "internalType": "bytes32",
+    "name": "role",
+    "type": "bytes32"
+   },
+   {
+    "indexed": true,
+    "internalType": "address",
+    "name": "account",
+    "type": "address"
+   },
+   {
+    "indexed": true,
+    "internalType": "address",
+    "name": "sender",
+    "type": "address"
+   }
+  ],
+  "name": "RoleGranted",
+  "type": "event"
+ },
+ {
+  "anonymous": false,
+  "inputs": [
+   {
+    "indexed": true,
+    "internalType": "bytes32",
+    "name": "role",
+    "type": "bytes32"
+   },
+   {
+    "indexed": true,
+    "internalType": "address",
+    "name": "account",
+    "type": "address"
+   },
+   {
+    "indexed": true,
+    "internalType": "address",
+    "name": "sender",
+    "type": "address"
+   }
+  ],
+  "name": "RoleRevoked",
+  "type": "event"
+ },
+ {
+  "anonymous": false,
+  "inputs": [
+   {
+    "indexed": false,
+    "internalType": "address",
+    "name": "account",
+    "type": "address"
+   }
+  ],
+  "name": "Unpaused",
+  "type": "event"
+ },
+ {
+  "anonymous": false,
+  "inputs": [
+   {
+    "indexed": true,
+    "internalType": "address",
+    "name": "implementation",
+    "type": "address"
+   }
+  ],
+  "name": "Upgraded",
+  "type": "event"
+ },
+ {
+  "inputs": [],
+  "name": "CONFIG_ROLE",
+  "outputs": [
+   {
+    "internalType": "bytes32",
+    "name": "",
+    "type": "bytes32"
+   }
+  ],
+  "stateMutability": "view",
+  "type": "function"
+ },
+ {
+  "inputs": [],
+  "name": "DEFAULT_ADMIN_ROLE",
+  "outputs": [
+   {
+    "internalType": "bytes32",
+    "name": "",
+    "type": "bytes32"
+   }
+  ],
+  "stateMutability": "view",
+  "type": "function"
+ },
+ {
+  "inputs": [],
+  "name": "GOVERNANCE_ROLE",
+  "outputs": [
+   {
+    "internalType": "bytes32",
+    "name": "",
+    "type": "bytes32"
+   }
+  ],
+  "stateMutability": "view",
+  "type": "function"
+ },
+ {
+  "inputs": [],
+  "name": "MAX_REVOCABLE_ATTRS",
+  "outputs": [
+   {
+    "internalType": "uint256",
+    "name": "",
+    "type": "uint256"
+   }
+  ],
+  "stateMutability": "view",
+  "type": "function"
+ },
+ {
+  "inputs": [],
+  "name": "PAUSER_ROLE",
+  "outputs": [
+   {
+    "internalType": "bytes32",
+    "name": "",
+    "type": "bytes32"
+   }
+  ],
+  "stateMutability": "view",
+  "type": "function"
+ },
+ {
+  "inputs": [],
+  "name": "UPGRADER_ROLE",
+  "outputs": [
+   {
+    "internalType": "bytes32",
+    "name": "",
+    "type": "bytes32"
+   }
+  ],
+  "stateMutability": "view",
+  "type": "function"
+ },
+ {
+  "inputs": [],
+  "name": "UPGRADE_INTERFACE_VERSION",
+  "outputs": [
+   {
+    "internalType": "string",
+    "name": "",
+    "type": "string"
+   }
+  ],
+  "stateMutability": "view",
+  "type": "function"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes16",
+    "name": "issuerOrgId",
+    "type": "bytes16"
+   },
+   {
+    "internalType": "bytes16",
+    "name": "credDefId",
+    "type": "bytes16"
+   }
+  ],
+  "name": "authorization",
+  "outputs": [
+   {
+    "components": [
+     {
+      "internalType": "enum KanonTypes.Status",
+      "name": "credDef",
+      "type": "uint8"
+     },
+     {
+      "internalType": "enum KanonTypes.Status",
+      "name": "issuerOrg",
+      "type": "uint8"
+     },
+     {
+      "internalType": "enum KanonTypes.Status",
+      "name": "did",
+      "type": "uint8"
+     },
+     {
+      "internalType": "enum KanonTypes.Status",
+      "name": "schema",
+      "type": "uint8"
+     },
+     {
+      "internalType": "enum KanonTypes.Status",
+      "name": "grant",
+      "type": "uint8"
+     },
+     {
+      "internalType": "enum KanonTypes.Status",
+      "name": "schemaOwnerOrg",
+      "type": "uint8"
+     },
+     {
+      "internalType": "enum IKanonSchemaRegistry.SchemaKind",
+      "name": "schemaKind",
+      "type": "uint8"
+     },
+     {
+      "internalType": "bool",
+      "name": "authorized",
+      "type": "bool"
+     }
+    ],
+    "internalType": "struct IKanonCredDefRegistry.Authorization",
+    "name": "a",
+    "type": "tuple"
+   }
+  ],
+  "stateMutability": "view",
+  "type": "function"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes16",
+    "name": "issuerOrgId",
+    "type": "bytes16"
+   },
+   {
+    "internalType": "bytes16",
+    "name": "revRegId",
+    "type": "bytes16"
+   }
+  ],
+  "name": "credDefOfRevReg",
+  "outputs": [
+   {
+    "internalType": "bytes16",
+    "name": "",
+    "type": "bytes16"
+   }
+  ],
+  "stateMutability": "view",
+  "type": "function"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes16",
+    "name": "issuerOrgId",
+    "type": "bytes16"
+   },
+   {
+    "internalType": "bytes16",
+    "name": "credDefId",
+    "type": "bytes16"
+   }
+  ],
+  "name": "exists",
+  "outputs": [
+   {
+    "internalType": "bool",
+    "name": "",
+    "type": "bool"
+   }
+  ],
+  "stateMutability": "view",
+  "type": "function"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes16",
+    "name": "issuerOrgId",
+    "type": "bytes16"
+   },
+   {
+    "internalType": "bytes16",
+    "name": "credDefId",
+    "type": "bytes16"
+   }
+  ],
+  "name": "getCredDef",
+  "outputs": [
+   {
+    "components": [
+     {
+      "internalType": "bytes16",
+      "name": "issuerOrgId",
+      "type": "bytes16"
+     },
+     {
+      "internalType": "bytes16",
+      "name": "schemaOwnerOrgId",
+      "type": "bytes16"
+     },
+     {
+      "internalType": "bytes16",
+      "name": "schemaId",
+      "type": "bytes16"
+     },
+     {
+      "internalType": "enum KanonTypes.Status",
+      "name": "status",
+      "type": "uint8"
+     },
+     {
+      "internalType": "bytes16",
+      "name": "revRegId",
+      "type": "bytes16"
+     },
+     {
+      "internalType": "string",
+      "name": "tag",
+      "type": "string"
+     },
+     {
+      "internalType": "bytes",
+      "name": "value",
+      "type": "bytes"
+     },
+     {
+      "internalType": "bytes32",
+      "name": "valueHash",
+      "type": "bytes32"
+     },
+     {
+      "internalType": "uint64",
+      "name": "createdAt",
+      "type": "uint64"
+     },
+     {
+      "internalType": "uint64",
+      "name": "changedAt",
+      "type": "uint64"
+     }
+    ],
+    "internalType": "struct IKanonCredDefRegistry.CredDef",
+    "name": "",
+    "type": "tuple"
+   }
+  ],
+  "stateMutability": "view",
+  "type": "function"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes32",
+    "name": "role",
+    "type": "bytes32"
+   }
+  ],
+  "name": "getRoleAdmin",
+  "outputs": [
+   {
+    "internalType": "bytes32",
+    "name": "",
+    "type": "bytes32"
+   }
+  ],
+  "stateMutability": "view",
+  "type": "function"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes32",
+    "name": "role",
+    "type": "bytes32"
+   },
+   {
+    "internalType": "address",
+    "name": "account",
+    "type": "address"
+   }
+  ],
+  "name": "grantRole",
+  "outputs": [],
+  "stateMutability": "nonpayable",
+  "type": "function"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes32",
+    "name": "role",
+    "type": "bytes32"
+   },
+   {
+    "internalType": "address",
+    "name": "account",
+    "type": "address"
+   }
+  ],
+  "name": "hasRole",
+  "outputs": [
+   {
+    "internalType": "bool",
+    "name": "",
+    "type": "bool"
+   }
+  ],
+  "stateMutability": "view",
+  "type": "function"
+ },
+ {
+  "inputs": [
+   {
+    "components": [
+     {
+      "internalType": "address",
+      "name": "admin",
+      "type": "address"
+     },
+     {
+      "internalType": "address",
+      "name": "upgrader",
+      "type": "address"
+     },
+     {
+      "internalType": "address",
+      "name": "config",
+      "type": "address"
+     },
+     {
+      "internalType": "address",
+      "name": "governance",
+      "type": "address"
+     },
+     {
+      "internalType": "address",
+      "name": "pauser",
+      "type": "address"
+     }
+    ],
+    "internalType": "struct KanonRegistryBase.Roles",
+    "name": "roles",
+    "type": "tuple"
+   },
+   {
+    "internalType": "contract IKanonOrgRegistry",
+    "name": "orgs",
+    "type": "address"
+   },
+   {
+    "internalType": "contract IKanonSchemaRegistry",
+    "name": "schemas",
+    "type": "address"
+   },
+   {
+    "internalType": "contract IKanonDidRegistry",
+    "name": "dids",
+    "type": "address"
+   }
+  ],
+  "name": "initialize",
+  "outputs": [],
+  "stateMutability": "nonpayable",
+  "type": "function"
+ },
+ {
+  "inputs": [],
+  "name": "pause",
+  "outputs": [],
+  "stateMutability": "nonpayable",
+  "type": "function"
+ },
+ {
+  "inputs": [],
+  "name": "paused",
+  "outputs": [
+   {
+    "internalType": "bool",
+    "name": "",
+    "type": "bool"
+   }
+  ],
+  "stateMutability": "view",
+  "type": "function"
+ },
+ {
+  "inputs": [],
+  "name": "proxiableUUID",
+  "outputs": [
+   {
+    "internalType": "bytes32",
+    "name": "",
+    "type": "bytes32"
+   }
+  ],
+  "stateMutability": "view",
+  "type": "function"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes16",
+    "name": "issuerOrgId",
+    "type": "bytes16"
+   },
+   {
+    "internalType": "bytes16",
+    "name": "credDefId",
+    "type": "bytes16"
+   },
+   {
+    "internalType": "bytes16",
+    "name": "schemaOwnerOrgId",
+    "type": "bytes16"
+   },
+   {
+    "internalType": "bytes16",
+    "name": "schemaId",
+    "type": "bytes16"
+   },
+   {
+    "internalType": "string",
+    "name": "tag",
+    "type": "string"
+   },
+   {
+    "internalType": "bytes",
+    "name": "value",
+    "type": "bytes"
+   },
+   {
+    "internalType": "bytes16",
+    "name": "revRegId",
+    "type": "bytes16"
+   }
+  ],
+  "name": "registerCredDef",
+  "outputs": [],
+  "stateMutability": "nonpayable",
+  "type": "function"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes32",
+    "name": "role",
+    "type": "bytes32"
+   },
+   {
+    "internalType": "address",
+    "name": "callerConfirmation",
+    "type": "address"
+   }
+  ],
+  "name": "renounceRole",
+  "outputs": [],
+  "stateMutability": "nonpayable",
+  "type": "function"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes16",
+    "name": "issuerOrgId",
+    "type": "bytes16"
+   },
+   {
+    "internalType": "bytes16",
+    "name": "credDefId",
+    "type": "bytes16"
+   }
+  ],
+  "name": "revocationOf",
+  "outputs": [
+   {
+    "internalType": "enum KanonTypes.Status",
+    "name": "status",
+    "type": "uint8"
+   },
+   {
+    "internalType": "bytes16",
+    "name": "revRegId",
+    "type": "bytes16"
+   }
+  ],
+  "stateMutability": "view",
+  "type": "function"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes32",
+    "name": "role",
+    "type": "bytes32"
+   },
+   {
+    "internalType": "address",
+    "name": "account",
+    "type": "address"
+   }
+  ],
+  "name": "revokeRole",
+  "outputs": [],
+  "stateMutability": "nonpayable",
+  "type": "function"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes16",
+    "name": "issuerOrgId",
+    "type": "bytes16"
+   },
+   {
+    "internalType": "bytes16",
+    "name": "credDefId",
+    "type": "bytes16"
+   },
+   {
+    "internalType": "enum KanonTypes.Status",
+    "name": "to",
+    "type": "uint8"
+   }
+  ],
+  "name": "setCredDefStatus",
+  "outputs": [],
+  "stateMutability": "nonpayable",
+  "type": "function"
+ },
+ {
+  "inputs": [],
+  "name": "signatureType",
+  "outputs": [
+   {
+    "internalType": "string",
+    "name": "",
+    "type": "string"
+   }
+  ],
+  "stateMutability": "pure",
+  "type": "function"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes4",
+    "name": "interfaceId",
+    "type": "bytes4"
+   }
+  ],
+  "name": "supportsInterface",
+  "outputs": [
+   {
+    "internalType": "bool",
+    "name": "",
+    "type": "bool"
+   }
+  ],
+  "stateMutability": "view",
+  "type": "function"
+ },
+ {
+  "inputs": [],
+  "name": "unpause",
+  "outputs": [],
+  "stateMutability": "nonpayable",
+  "type": "function"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "address",
+    "name": "newImplementation",
+    "type": "address"
+   },
+   {
+    "internalType": "bytes",
+    "name": "data",
+    "type": "bytes"
+   }
+  ],
+  "name": "upgradeToAndCall",
+  "outputs": [],
+  "stateMutability": "payable",
+  "type": "function"
+ },
+ {
+  "inputs": [],
+  "name": "version",
+  "outputs": [
+   {
+    "internalType": "string",
+    "name": "",
+    "type": "string"
+   }
+  ],
+  "stateMutability": "pure",
+  "type": "function"
+ }
+]

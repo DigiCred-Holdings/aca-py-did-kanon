@@ -1,0 +1,1141 @@
+[
+ {
+  "inputs": [],
+  "stateMutability": "nonpayable",
+  "type": "constructor"
+ },
+ {
+  "inputs": [],
+  "name": "AccessControlBadConfirmation",
+  "type": "error"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "address",
+    "name": "account",
+    "type": "address"
+   },
+   {
+    "internalType": "bytes32",
+    "name": "neededRole",
+    "type": "bytes32"
+   }
+  ],
+  "name": "AccessControlUnauthorizedAccount",
+  "type": "error"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "address",
+    "name": "target",
+    "type": "address"
+   }
+  ],
+  "name": "AddressEmptyCode",
+  "type": "error"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes16",
+    "name": "orgId",
+    "type": "bytes16"
+   }
+  ],
+  "name": "DidExists",
+  "type": "error"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes16",
+    "name": "orgId",
+    "type": "bytes16"
+   }
+  ],
+  "name": "DidNotActive",
+  "type": "error"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes16",
+    "name": "orgId",
+    "type": "bytes16"
+   }
+  ],
+  "name": "DidNotFound",
+  "type": "error"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes32",
+    "name": "id",
+    "type": "bytes32"
+   }
+  ],
+  "name": "DuplicateFragment",
+  "type": "error"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "address",
+    "name": "implementation",
+    "type": "address"
+   }
+  ],
+  "name": "ERC1967InvalidImplementation",
+  "type": "error"
+ },
+ {
+  "inputs": [],
+  "name": "ERC1967NonPayable",
+  "type": "error"
+ },
+ {
+  "inputs": [],
+  "name": "EmptyField",
+  "type": "error"
+ },
+ {
+  "inputs": [],
+  "name": "EmptyFragment",
+  "type": "error"
+ },
+ {
+  "inputs": [],
+  "name": "EmptyVerificationMethods",
+  "type": "error"
+ },
+ {
+  "inputs": [],
+  "name": "EnforcedPause",
+  "type": "error"
+ },
+ {
+  "inputs": [],
+  "name": "ExpectedPause",
+  "type": "error"
+ },
+ {
+  "inputs": [],
+  "name": "FailedCall",
+  "type": "error"
+ },
+ {
+  "inputs": [],
+  "name": "FieldTooLarge",
+  "type": "error"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes32",
+    "name": "id",
+    "type": "bytes32"
+   }
+  ],
+  "name": "InvalidFragment",
+  "type": "error"
+ },
+ {
+  "inputs": [],
+  "name": "InvalidInitialization",
+  "type": "error"
+ },
+ {
+  "inputs": [],
+  "name": "InvalidPublicKey",
+  "type": "error"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "enum KanonTypes.Status",
+    "name": "from",
+    "type": "uint8"
+   },
+   {
+    "internalType": "enum KanonTypes.Status",
+    "name": "to",
+    "type": "uint8"
+   }
+  ],
+  "name": "InvalidTransition",
+  "type": "error"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes16",
+    "name": "orgId",
+    "type": "bytes16"
+   }
+  ],
+  "name": "MissingCapability",
+  "type": "error"
+ },
+ {
+  "inputs": [],
+  "name": "NotInitializing",
+  "type": "error"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes16",
+    "name": "orgId",
+    "type": "bytes16"
+   },
+   {
+    "internalType": "address",
+    "name": "caller",
+    "type": "address"
+   }
+  ],
+  "name": "NotOrgAdmin",
+  "type": "error"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes16",
+    "name": "orgId",
+    "type": "bytes16"
+   }
+  ],
+  "name": "OrgNotApproved",
+  "type": "error"
+ },
+ {
+  "inputs": [],
+  "name": "TooManyEntries",
+  "type": "error"
+ },
+ {
+  "inputs": [],
+  "name": "UUPSUnauthorizedCallContext",
+  "type": "error"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes32",
+    "name": "slot",
+    "type": "bytes32"
+   }
+  ],
+  "name": "UUPSUnsupportedProxiableUUID",
+  "type": "error"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes32",
+    "name": "ref",
+    "type": "bytes32"
+   }
+  ],
+  "name": "UnknownVerificationMethod",
+  "type": "error"
+ },
+ {
+  "inputs": [],
+  "name": "ZeroRoleHolder",
+  "type": "error"
+ },
+ {
+  "anonymous": false,
+  "inputs": [
+   {
+    "indexed": false,
+    "internalType": "bool",
+    "name": "required",
+    "type": "bool"
+   }
+  ],
+  "name": "DidApprovalRequiredSet",
+  "type": "event"
+ },
+ {
+  "anonymous": false,
+  "inputs": [
+   {
+    "indexed": true,
+    "internalType": "bytes16",
+    "name": "orgId",
+    "type": "bytes16"
+   },
+   {
+    "indexed": false,
+    "internalType": "enum KanonTypes.Status",
+    "name": "status",
+    "type": "uint8"
+   }
+  ],
+  "name": "DidRegistered",
+  "type": "event"
+ },
+ {
+  "anonymous": false,
+  "inputs": [
+   {
+    "indexed": true,
+    "internalType": "bytes16",
+    "name": "orgId",
+    "type": "bytes16"
+   },
+   {
+    "indexed": false,
+    "internalType": "enum KanonTypes.Status",
+    "name": "from",
+    "type": "uint8"
+   },
+   {
+    "indexed": false,
+    "internalType": "enum KanonTypes.Status",
+    "name": "to",
+    "type": "uint8"
+   },
+   {
+    "indexed": false,
+    "internalType": "bool",
+    "name": "byGovernance",
+    "type": "bool"
+   }
+  ],
+  "name": "DidStatusChanged",
+  "type": "event"
+ },
+ {
+  "anonymous": false,
+  "inputs": [
+   {
+    "indexed": true,
+    "internalType": "bytes16",
+    "name": "orgId",
+    "type": "bytes16"
+   }
+  ],
+  "name": "DidUpdated",
+  "type": "event"
+ },
+ {
+  "anonymous": false,
+  "inputs": [
+   {
+    "indexed": false,
+    "internalType": "uint64",
+    "name": "version",
+    "type": "uint64"
+   }
+  ],
+  "name": "Initialized",
+  "type": "event"
+ },
+ {
+  "anonymous": false,
+  "inputs": [
+   {
+    "indexed": false,
+    "internalType": "address",
+    "name": "account",
+    "type": "address"
+   }
+  ],
+  "name": "Paused",
+  "type": "event"
+ },
+ {
+  "anonymous": false,
+  "inputs": [
+   {
+    "indexed": true,
+    "internalType": "bytes32",
+    "name": "role",
+    "type": "bytes32"
+   },
+   {
+    "indexed": true,
+    "internalType": "bytes32",
+    "name": "previousAdminRole",
+    "type": "bytes32"
+   },
+   {
+    "indexed": true,
+    "internalType": "bytes32",
+    "name": "newAdminRole",
+    "type": "bytes32"
+   }
+  ],
+  "name": "RoleAdminChanged",
+  "type": "event"
+ },
+ {
+  "anonymous": false,
+  "inputs": [
+   {
+    "indexed": true,
+    "internalType": "bytes32",
+    "name": "role",
+    "type": "bytes32"
+   },
+   {
+    "indexed": true,
+    "internalType": "address",
+    "name": "account",
+    "type": "address"
+   },
+   {
+    "indexed": true,
+    "internalType": "address",
+    "name": "sender",
+    "type": "address"
+   }
+  ],
+  "name": "RoleGranted",
+  "type": "event"
+ },
+ {
+  "anonymous": false,
+  "inputs": [
+   {
+    "indexed": true,
+    "internalType": "bytes32",
+    "name": "role",
+    "type": "bytes32"
+   },
+   {
+    "indexed": true,
+    "internalType": "address",
+    "name": "account",
+    "type": "address"
+   },
+   {
+    "indexed": true,
+    "internalType": "address",
+    "name": "sender",
+    "type": "address"
+   }
+  ],
+  "name": "RoleRevoked",
+  "type": "event"
+ },
+ {
+  "anonymous": false,
+  "inputs": [
+   {
+    "indexed": false,
+    "internalType": "address",
+    "name": "account",
+    "type": "address"
+   }
+  ],
+  "name": "Unpaused",
+  "type": "event"
+ },
+ {
+  "anonymous": false,
+  "inputs": [
+   {
+    "indexed": true,
+    "internalType": "address",
+    "name": "implementation",
+    "type": "address"
+   }
+  ],
+  "name": "Upgraded",
+  "type": "event"
+ },
+ {
+  "inputs": [],
+  "name": "CONFIG_ROLE",
+  "outputs": [
+   {
+    "internalType": "bytes32",
+    "name": "",
+    "type": "bytes32"
+   }
+  ],
+  "stateMutability": "view",
+  "type": "function"
+ },
+ {
+  "inputs": [],
+  "name": "DEFAULT_ADMIN_ROLE",
+  "outputs": [
+   {
+    "internalType": "bytes32",
+    "name": "",
+    "type": "bytes32"
+   }
+  ],
+  "stateMutability": "view",
+  "type": "function"
+ },
+ {
+  "inputs": [],
+  "name": "GOVERNANCE_ROLE",
+  "outputs": [
+   {
+    "internalType": "bytes32",
+    "name": "",
+    "type": "bytes32"
+   }
+  ],
+  "stateMutability": "view",
+  "type": "function"
+ },
+ {
+  "inputs": [],
+  "name": "PAUSER_ROLE",
+  "outputs": [
+   {
+    "internalType": "bytes32",
+    "name": "",
+    "type": "bytes32"
+   }
+  ],
+  "stateMutability": "view",
+  "type": "function"
+ },
+ {
+  "inputs": [],
+  "name": "UPGRADER_ROLE",
+  "outputs": [
+   {
+    "internalType": "bytes32",
+    "name": "",
+    "type": "bytes32"
+   }
+  ],
+  "stateMutability": "view",
+  "type": "function"
+ },
+ {
+  "inputs": [],
+  "name": "UPGRADE_INTERFACE_VERSION",
+  "outputs": [
+   {
+    "internalType": "string",
+    "name": "",
+    "type": "string"
+   }
+  ],
+  "stateMutability": "view",
+  "type": "function"
+ },
+ {
+  "inputs": [],
+  "name": "didApprovalRequired",
+  "outputs": [
+   {
+    "internalType": "bool",
+    "name": "",
+    "type": "bool"
+   }
+  ],
+  "stateMutability": "view",
+  "type": "function"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes16",
+    "name": "orgId",
+    "type": "bytes16"
+   }
+  ],
+  "name": "exists",
+  "outputs": [
+   {
+    "internalType": "bool",
+    "name": "",
+    "type": "bool"
+   }
+  ],
+  "stateMutability": "view",
+  "type": "function"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes16",
+    "name": "orgId",
+    "type": "bytes16"
+   }
+  ],
+  "name": "getDid",
+  "outputs": [
+   {
+    "components": [
+     {
+      "components": [
+       {
+        "components": [
+         {
+          "internalType": "bytes32",
+          "name": "id",
+          "type": "bytes32"
+         },
+         {
+          "internalType": "enum IKanonDidRegistry.VmType",
+          "name": "vmType",
+          "type": "uint8"
+         },
+         {
+          "internalType": "bytes",
+          "name": "publicKey",
+          "type": "bytes"
+         }
+        ],
+        "internalType": "struct IKanonDidRegistry.VerificationMethod[]",
+        "name": "verificationMethods",
+        "type": "tuple[]"
+       },
+       {
+        "internalType": "bytes32[]",
+        "name": "authentication",
+        "type": "bytes32[]"
+       },
+       {
+        "internalType": "bytes32[]",
+        "name": "assertionMethod",
+        "type": "bytes32[]"
+       },
+       {
+        "internalType": "bytes32[]",
+        "name": "keyAgreement",
+        "type": "bytes32[]"
+       },
+       {
+        "internalType": "bytes32[]",
+        "name": "capabilityInvocation",
+        "type": "bytes32[]"
+       },
+       {
+        "internalType": "bytes32[]",
+        "name": "capabilityDelegation",
+        "type": "bytes32[]"
+       },
+       {
+        "components": [
+         {
+          "internalType": "bytes32",
+          "name": "id",
+          "type": "bytes32"
+         },
+         {
+          "internalType": "string",
+          "name": "serviceType",
+          "type": "string"
+         },
+         {
+          "internalType": "string",
+          "name": "endpoint",
+          "type": "string"
+         }
+        ],
+        "internalType": "struct IKanonDidRegistry.Service[]",
+        "name": "services",
+        "type": "tuple[]"
+       }
+      ],
+      "internalType": "struct IKanonDidRegistry.DidDocument",
+      "name": "doc",
+      "type": "tuple"
+     },
+     {
+      "internalType": "enum KanonTypes.Status",
+      "name": "status",
+      "type": "uint8"
+     },
+     {
+      "internalType": "uint64",
+      "name": "createdAt",
+      "type": "uint64"
+     },
+     {
+      "internalType": "uint64",
+      "name": "updatedAt",
+      "type": "uint64"
+     }
+    ],
+    "internalType": "struct IKanonDidRegistry.DidRecord",
+    "name": "",
+    "type": "tuple"
+   }
+  ],
+  "stateMutability": "view",
+  "type": "function"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes32",
+    "name": "role",
+    "type": "bytes32"
+   }
+  ],
+  "name": "getRoleAdmin",
+  "outputs": [
+   {
+    "internalType": "bytes32",
+    "name": "",
+    "type": "bytes32"
+   }
+  ],
+  "stateMutability": "view",
+  "type": "function"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes32",
+    "name": "role",
+    "type": "bytes32"
+   },
+   {
+    "internalType": "address",
+    "name": "account",
+    "type": "address"
+   }
+  ],
+  "name": "grantRole",
+  "outputs": [],
+  "stateMutability": "nonpayable",
+  "type": "function"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes32",
+    "name": "role",
+    "type": "bytes32"
+   },
+   {
+    "internalType": "address",
+    "name": "account",
+    "type": "address"
+   }
+  ],
+  "name": "hasRole",
+  "outputs": [
+   {
+    "internalType": "bool",
+    "name": "",
+    "type": "bool"
+   }
+  ],
+  "stateMutability": "view",
+  "type": "function"
+ },
+ {
+  "inputs": [
+   {
+    "components": [
+     {
+      "internalType": "address",
+      "name": "admin",
+      "type": "address"
+     },
+     {
+      "internalType": "address",
+      "name": "upgrader",
+      "type": "address"
+     },
+     {
+      "internalType": "address",
+      "name": "config",
+      "type": "address"
+     },
+     {
+      "internalType": "address",
+      "name": "governance",
+      "type": "address"
+     },
+     {
+      "internalType": "address",
+      "name": "pauser",
+      "type": "address"
+     }
+    ],
+    "internalType": "struct KanonRegistryBase.Roles",
+    "name": "roles",
+    "type": "tuple"
+   },
+   {
+    "internalType": "contract IKanonOrgRegistry",
+    "name": "orgs",
+    "type": "address"
+   }
+  ],
+  "name": "initialize",
+  "outputs": [],
+  "stateMutability": "nonpayable",
+  "type": "function"
+ },
+ {
+  "inputs": [],
+  "name": "pause",
+  "outputs": [],
+  "stateMutability": "nonpayable",
+  "type": "function"
+ },
+ {
+  "inputs": [],
+  "name": "paused",
+  "outputs": [
+   {
+    "internalType": "bool",
+    "name": "",
+    "type": "bool"
+   }
+  ],
+  "stateMutability": "view",
+  "type": "function"
+ },
+ {
+  "inputs": [],
+  "name": "proxiableUUID",
+  "outputs": [
+   {
+    "internalType": "bytes32",
+    "name": "",
+    "type": "bytes32"
+   }
+  ],
+  "stateMutability": "view",
+  "type": "function"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes16",
+    "name": "orgId",
+    "type": "bytes16"
+   },
+   {
+    "components": [
+     {
+      "components": [
+       {
+        "internalType": "bytes32",
+        "name": "id",
+        "type": "bytes32"
+       },
+       {
+        "internalType": "enum IKanonDidRegistry.VmType",
+        "name": "vmType",
+        "type": "uint8"
+       },
+       {
+        "internalType": "bytes",
+        "name": "publicKey",
+        "type": "bytes"
+       }
+      ],
+      "internalType": "struct IKanonDidRegistry.VerificationMethod[]",
+      "name": "verificationMethods",
+      "type": "tuple[]"
+     },
+     {
+      "internalType": "bytes32[]",
+      "name": "authentication",
+      "type": "bytes32[]"
+     },
+     {
+      "internalType": "bytes32[]",
+      "name": "assertionMethod",
+      "type": "bytes32[]"
+     },
+     {
+      "internalType": "bytes32[]",
+      "name": "keyAgreement",
+      "type": "bytes32[]"
+     },
+     {
+      "internalType": "bytes32[]",
+      "name": "capabilityInvocation",
+      "type": "bytes32[]"
+     },
+     {
+      "internalType": "bytes32[]",
+      "name": "capabilityDelegation",
+      "type": "bytes32[]"
+     },
+     {
+      "components": [
+       {
+        "internalType": "bytes32",
+        "name": "id",
+        "type": "bytes32"
+       },
+       {
+        "internalType": "string",
+        "name": "serviceType",
+        "type": "string"
+       },
+       {
+        "internalType": "string",
+        "name": "endpoint",
+        "type": "string"
+       }
+      ],
+      "internalType": "struct IKanonDidRegistry.Service[]",
+      "name": "services",
+      "type": "tuple[]"
+     }
+    ],
+    "internalType": "struct IKanonDidRegistry.DidDocument",
+    "name": "doc",
+    "type": "tuple"
+   }
+  ],
+  "name": "registerDid",
+  "outputs": [],
+  "stateMutability": "nonpayable",
+  "type": "function"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes32",
+    "name": "role",
+    "type": "bytes32"
+   },
+   {
+    "internalType": "address",
+    "name": "callerConfirmation",
+    "type": "address"
+   }
+  ],
+  "name": "renounceRole",
+  "outputs": [],
+  "stateMutability": "nonpayable",
+  "type": "function"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes32",
+    "name": "role",
+    "type": "bytes32"
+   },
+   {
+    "internalType": "address",
+    "name": "account",
+    "type": "address"
+   }
+  ],
+  "name": "revokeRole",
+  "outputs": [],
+  "stateMutability": "nonpayable",
+  "type": "function"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bool",
+    "name": "required",
+    "type": "bool"
+   }
+  ],
+  "name": "setDidApprovalRequired",
+  "outputs": [],
+  "stateMutability": "nonpayable",
+  "type": "function"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes16",
+    "name": "orgId",
+    "type": "bytes16"
+   },
+   {
+    "internalType": "enum KanonTypes.Status",
+    "name": "to",
+    "type": "uint8"
+   }
+  ],
+  "name": "setDidStatus",
+  "outputs": [],
+  "stateMutability": "nonpayable",
+  "type": "function"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes16",
+    "name": "orgId",
+    "type": "bytes16"
+   }
+  ],
+  "name": "stateOf",
+  "outputs": [
+   {
+    "internalType": "enum KanonTypes.Status",
+    "name": "didStatus",
+    "type": "uint8"
+   },
+   {
+    "internalType": "enum KanonTypes.Status",
+    "name": "orgStatus",
+    "type": "uint8"
+   }
+  ],
+  "stateMutability": "view",
+  "type": "function"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes4",
+    "name": "interfaceId",
+    "type": "bytes4"
+   }
+  ],
+  "name": "supportsInterface",
+  "outputs": [
+   {
+    "internalType": "bool",
+    "name": "",
+    "type": "bool"
+   }
+  ],
+  "stateMutability": "view",
+  "type": "function"
+ },
+ {
+  "inputs": [],
+  "name": "unpause",
+  "outputs": [],
+  "stateMutability": "nonpayable",
+  "type": "function"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes16",
+    "name": "orgId",
+    "type": "bytes16"
+   },
+   {
+    "components": [
+     {
+      "components": [
+       {
+        "internalType": "bytes32",
+        "name": "id",
+        "type": "bytes32"
+       },
+       {
+        "internalType": "enum IKanonDidRegistry.VmType",
+        "name": "vmType",
+        "type": "uint8"
+       },
+       {
+        "internalType": "bytes",
+        "name": "publicKey",
+        "type": "bytes"
+       }
+      ],
+      "internalType": "struct IKanonDidRegistry.VerificationMethod[]",
+      "name": "verificationMethods",
+      "type": "tuple[]"
+     },
+     {
+      "internalType": "bytes32[]",
+      "name": "authentication",
+      "type": "bytes32[]"
+     },
+     {
+      "internalType": "bytes32[]",
+      "name": "assertionMethod",
+      "type": "bytes32[]"
+     },
+     {
+      "internalType": "bytes32[]",
+      "name": "keyAgreement",
+      "type": "bytes32[]"
+     },
+     {
+      "internalType": "bytes32[]",
+      "name": "capabilityInvocation",
+      "type": "bytes32[]"
+     },
+     {
+      "internalType": "bytes32[]",
+      "name": "capabilityDelegation",
+      "type": "bytes32[]"
+     },
+     {
+      "components": [
+       {
+        "internalType": "bytes32",
+        "name": "id",
+        "type": "bytes32"
+       },
+       {
+        "internalType": "string",
+        "name": "serviceType",
+        "type": "string"
+       },
+       {
+        "internalType": "string",
+        "name": "endpoint",
+        "type": "string"
+       }
+      ],
+      "internalType": "struct IKanonDidRegistry.Service[]",
+      "name": "services",
+      "type": "tuple[]"
+     }
+    ],
+    "internalType": "struct IKanonDidRegistry.DidDocument",
+    "name": "doc",
+    "type": "tuple"
+   }
+  ],
+  "name": "updateDid",
+  "outputs": [],
+  "stateMutability": "nonpayable",
+  "type": "function"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "address",
+    "name": "newImplementation",
+    "type": "address"
+   },
+   {
+    "internalType": "bytes",
+    "name": "data",
+    "type": "bytes"
+   }
+  ],
+  "name": "upgradeToAndCall",
+  "outputs": [],
+  "stateMutability": "payable",
+  "type": "function"
+ },
+ {
+  "inputs": [],
+  "name": "version",
+  "outputs": [
+   {
+    "internalType": "string",
+    "name": "",
+    "type": "string"
+   }
+  ],
+  "stateMutability": "pure",
+  "type": "function"
+ }
+]

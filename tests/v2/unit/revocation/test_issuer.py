@@ -1,0 +1,458 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import uuid
+from pathlib import Path
+from typing import Any, Optional
+
+import pytest
+from acapy_agent.core.event_bus import Event, EventBus
+from acapy_agent.core.profile import Profile
+from acapy_agent.protocols.issue_credential.v2_0.formats.anoncreds.handler import AnonCredsCredFormatHandler
+from acapy_agent.protocols.issue_credential.v2_0.manager import V20CredManager
+from acapy_agent.protocols.issue_credential.v2_0.message_types import CRED_20_ISSUE, CRED_20_OFFER, CRED_20_REQUEST
+from acapy_agent.protocols.issue_credential.v2_0.messages.cred_issue import V20CredIssue
+from acapy_agent.protocols.issue_credential.v2_0.messages.cred_offer import V20CredOffer
+from acapy_agent.protocols.issue_credential.v2_0.messages.cred_request import V20CredRequest
+from acapy_agent.protocols.issue_credential.v2_0.models.cred_ex_record import V20CredExRecord
+from acapy_agent.utils.testing import create_test_profile
+
+from did_kanon.v2_0.errors import ContractRevert, KanonContractError, KanonInternalError
+from did_kanon.v2_0.revocation import listener as listener_module
+from did_kanon.v2_0.revocation.batcher import KanonLeafBatcher
+from did_kanon.v2_0.revocation.listener import KanonRevocationListener, install_issuer_hooks
+from did_kanon.v2_0.revocation.records import KanonLeafRecord
+
+V: dict[str, Any] = json.loads((Path(__file__).resolve().parents[2] / "data" / "revocation-v2.json").read_text())
+CRED_DEF = V["ids"]["credDefId"]
+HOLDER = V["holders"][5]
+
+
+class Tx:
+    def __init__(self, n: int) -> None:
+        self.tx_hash = f"0x{n:064x}"
+
+
+class FakeClient:
+    def __init__(self) -> None:
+        self.revocable: dict[str, Optional[str]] = {CRED_DEF: V["ids"]["revRegDefId"]}
+        self.tree: list[int] = []
+        self.seen: dict[int, int] = {}
+        self.inserts: list[list[int]] = []
+        self.revokes: list[list[int]] = []
+        self.lose_next_receipt = False
+        self.fail_next_insert: Optional[Exception] = None
+
+    async def revocation_of(self, cred_def_id: str) -> Optional[str]:
+        return self.revocable.get(cred_def_id)
+
+    async def cred_def_attr_names(self, cred_def_id: str) -> list[str]:
+        return list(V["slots"]["attrNames"])
+
+    async def insert_leaves(self, signer: Any, cred_def_id: str, leaves: list[int]) -> tuple[Tx, dict[int, int]]:
+        self.inserts.append(list(leaves))
+        if self.fail_next_insert is not None:
+            err, self.fail_next_insert = self.fail_next_insert, None
+            raise err
+        for leaf in leaves:
+            if leaf in self.seen:
+                raise KanonContractError(ContractRevert("DuplicateLeaf", (leaf, self.seen[leaf])))
+        indices = {}
+        for leaf in leaves:
+            self.seen[leaf] = len(self.tree)
+            indices[leaf] = len(self.tree)
+            self.tree.append(leaf)
+        if self.lose_next_receipt:
+            self.lose_next_receipt = False
+            raise KanonInternalError("transaction not mined in time")
+        return Tx(len(self.inserts)), indices
+
+    async def leaf_at(self, cred_def_id: str, index: int) -> int:
+        return self.tree[index]
+
+    async def leaf_index_of(self, cred_def_id: str, leaf: int) -> Optional[int]:
+        return self.seen.get(leaf)
+
+    async def revoke(self, signer: Any, cred_def_id: str, indices: list[int]) -> Tx:
+        self.revokes.append(list(indices))
+        for i in indices:
+            self.tree[i] = 0
+        return Tx(1000 + len(self.revokes))
+
+
+class FakeService:
+    def __init__(self) -> None:
+        self.client = FakeClient()
+
+    async def signer(self, profile: Any) -> str:
+        return "signer"
+
+
+class Env:
+    def __init__(self, profile: Profile, service: FakeService, batcher: KanonLeafBatcher, events: list[dict[str, Any]]):
+        self.profile, self.service, self.batcher, self.events = profile, service, batcher, events
+        self.listener = KanonRevocationListener(service, batcher)  # type: ignore[arg-type]
+
+    @property
+    def client(self) -> FakeClient:
+        return self.service.client
+
+    async def record(self, cred_ex_id: str) -> KanonLeafRecord:
+        async with self.profile.session() as session:
+            rec = await KanonLeafRecord.retrieve(session, cred_ex_id)
+        assert rec is not None
+        return rec
+
+
+@pytest.fixture
+async def env() -> Env:
+    profile = await create_test_profile(settings={"wallet.type": "askar-anoncreds"})
+    bus = EventBus()
+    profile.context.injector.bind_instance(EventBus, bus)
+    events: list[dict[str, Any]] = []
+
+    async def on_event(_p: Profile, event: Event) -> None:
+        events.append(event.payload)
+
+    bus.subscribe(re.compile("^acapy::webhook::kanon_revocation$"), on_event)
+    service = FakeService()
+    return Env(profile, service, KanonLeafBatcher(service, interval_s=3600), events)  # type: ignore[arg-type]
+
+
+def exchange(
+    profile: Profile,
+    entropy: str,
+    cred_def_id: str = CRED_DEF,
+    values: Optional[dict[str, Any]] = None,
+    requested: Optional[str] = None,
+) -> V20CredExRecord:
+    handler = AnonCredsCredFormatHandler(profile)
+    ofmt, oattach = handler.get_format_data(CRED_20_OFFER, {"cred_def_id": cred_def_id, "nonce": "1"})
+    request = {"cred_def_id": cred_def_id if requested is None else requested, "entropy": entropy, "nonce": "1"}
+    fmt, attach = handler.get_format_data(CRED_20_REQUEST, request)
+    record = V20CredExRecord(
+        cred_ex_id=str(uuid.uuid4()),
+        connection_id="conn-1",
+        role=V20CredExRecord.ROLE_ISSUER,
+        state=V20CredExRecord.STATE_REQUEST_RECEIVED,
+        cred_offer=V20CredOffer(formats=[ofmt], offers_attach=[oattach]),
+        cred_request=V20CredRequest(formats=[fmt], requests_attach=[attach]),
+    )
+    if values is not None:
+        ifmt, iattach = handler.get_format_data(CRED_20_ISSUE, {"cred_def_id": cred_def_id, "values": values})
+        record.cred_issue = V20CredIssue(formats=[ifmt], credentials_attach=[iattach])
+    return record
+
+
+async def committed(env: Env, values: Optional[dict[str, Any]] = None) -> V20CredExRecord:
+    record = exchange(env.profile, HOLDER["entropy"], values=values or HOLDER["values"])
+    await env.listener.on_request_received(env.profile, record)
+    return record
+
+
+async def issued(env: Env, values: Optional[dict[str, Any]] = None) -> V20CredExRecord:
+    record = await committed(env, values)
+    await env.listener.prepare_issue(env.profile, record)
+    await env.listener.on_credential_issued(env.profile, record)
+    return record
+
+
+async def settle_events() -> None:
+    for _ in range(5):
+        await asyncio.sleep(0)
+
+
+async def test_request_received_stores_commitment(env: Env) -> None:
+    record = await committed(env)
+    rec = await env.record(record.cred_ex_id)
+    assert rec.state == "committed" and rec.commitment == HOLDER["holderCommit"]
+    assert rec.connection_id == "conn-1" and rec.cred_def_id == CRED_DEF
+
+
+async def test_stock_wallet_is_unbound_and_emits_webhook(env: Env) -> None:
+    record = exchange(env.profile, "1234567890")
+    await env.listener.on_request_received(env.profile, record)
+    await settle_events()
+    rec = await env.record(record.cred_ex_id)
+    assert rec.state == "unbound" and rec.commitment is None
+    assert env.events == [
+        {"event": "kanon::revocation::unbound", "cred_ex_id": record.cred_ex_id, "connection_id": "conn-1", "cred_def_id": CRED_DEF}
+    ]
+    await env.listener.on_credential_issued(env.profile, exchange(env.profile, "x", values=HOLDER["values"]))
+    assert (await env.record(record.cred_ex_id)).leaf is None
+
+
+@pytest.mark.parametrize("cred_def_id", [CRED_DEF.replace("62c1c4a9", "05d74a90"), "WgWxqztrNooG92RXvxSTWv:3:CL:20:tag"])
+async def test_non_revocable_and_other_methods_are_ignored(env: Env, cred_def_id: str) -> None:
+    env.client.revocable[CRED_DEF.replace("62c1c4a9", "05d74a90")] = None
+    record = exchange(env.profile, HOLDER["entropy"], cred_def_id=cred_def_id)
+    await env.listener.on_request_received(env.profile, record)
+    async with env.profile.session() as session:
+        assert await KanonLeafRecord.retrieve(session, record.cred_ex_id) is None
+
+
+async def test_issued_builds_the_vector_leaf_and_batcher_inserts_it(env: Env) -> None:
+    record = await issued(env)
+    rec = await env.record(record.cred_ex_id)
+    assert rec.state == "queued" and rec.leaf == HOLDER["leaf"]
+    assert await env.batcher.flush(env.profile, CRED_DEF) == 0
+    await settle_events()
+    rec = await env.record(record.cred_ex_id)
+    assert rec.state == "active" and rec.index == 0 and rec.txs == [Tx(1).tx_hash]
+    assert env.client.inserts == [[int(HOLDER["leaf"])]]
+    assert env.events == [{"event": "kanon::revocation::registered", "cred_ex_id": record.cred_ex_id, "index": 0, "tx": Tx(1).tx_hash}]
+
+
+async def test_issued_values_that_do_not_match_the_schema_leave_an_error(env: Env) -> None:
+    values = {k: v for k, v in HOLDER["values"].items() if k != "gpa"}
+    record = await issued(env, values)
+    rec = await env.record(record.cred_ex_id)
+    assert rec.state == "committed" and rec.leaf is None and rec.error and "schema" in rec.error
+
+
+async def test_retry_after_lost_receipt_marks_the_existing_index(env: Env) -> None:
+    first = await issued(env)
+    second = await issued(env, {**HOLDER["values"], "gpa": {"raw": "351", "encoded": "351"}})
+    env.client.lose_next_receipt = True
+    assert await env.batcher.flush(env.profile, CRED_DEF) == 2
+    assert (await env.record(first.cred_ex_id)).state == "queued"
+    assert len(env.client.tree) == 2
+
+    assert await env.batcher.flush(env.profile, CRED_DEF) == 0
+    a, b = await env.record(first.cred_ex_id), await env.record(second.cred_ex_id)
+    assert (a.state, b.state) == ("active", "active") and {a.index, b.index} == {0, 1}
+    assert len(env.client.tree) == 2
+    assert env.client.tree[int(str(a.index))] == int(str(a.leaf)) and env.client.tree[int(str(b.index))] == int(str(b.leaf))
+
+
+async def test_failed_insert_stays_queued(env: Env) -> None:
+    record = await issued(env)
+    env.client.fail_next_insert = KanonContractError(ContractRevert("EnforcedPause", ()))
+    assert await env.batcher.flush(env.profile, CRED_DEF) == 1
+    assert (await env.record(record.cred_ex_id)).state == "queued"
+    assert await env.batcher.flush(env.profile, CRED_DEF) == 0
+    assert (await env.record(record.cred_ex_id)).state == "active"
+
+
+async def test_duplicate_of_a_revoked_leaf_is_marked_revoked(env: Env) -> None:
+    record = await issued(env)
+    leaf = int(HOLDER["leaf"])
+    env.client.seen[leaf] = 0
+    env.client.tree.append(0)
+    await env.batcher.flush(env.profile, CRED_DEF)
+    rec = await env.record(record.cred_ex_id)
+    assert (rec.state, rec.index) == ("revoked", 0)
+
+
+async def test_revoke_active_by_cred_ex_id(env: Env) -> None:
+    record = await issued(env)
+    await env.batcher.flush(env.profile, CRED_DEF)
+    out = await env.batcher.revoke_cred_exs(env.profile, [record.cred_ex_id])
+    assert [r.state for r in out] == ["revoked"]
+    assert env.client.revokes == [[0]] and env.client.tree[0] == 0
+    rec = await env.record(record.cred_ex_id)
+    assert rec.state == "revoked" and rec.txs[-1] == Tx(1001).tx_hash
+    await env.batcher.revoke_cred_exs(env.profile, [record.cred_ex_id])
+    assert env.client.revokes == [[0]]
+
+
+async def test_revoking_a_queued_leaf_drops_it(env: Env) -> None:
+    record = await issued(env)
+    await env.batcher.revoke_cred_exs(env.profile, [record.cred_ex_id])
+    assert (await env.record(record.cred_ex_id)).state == "revoked"
+    assert await env.batcher.flush(env.profile, CRED_DEF) == 0
+    assert env.client.inserts == [] and env.client.revokes == []
+
+
+async def test_cli1_revoke_after_a_lost_receipt_zeroes_the_on_chain_leaf(env: Env) -> None:
+    record = await issued(env)
+    env.client.lose_next_receipt = True
+    assert await env.batcher.flush(env.profile, CRED_DEF) == 1
+    assert (await env.record(record.cred_ex_id)).state == "queued" and env.client.tree == [int(HOLDER["leaf"])]
+    (out,) = await env.batcher.revoke_cred_exs(env.profile, [record.cred_ex_id])
+    assert (out.state, out.index) == ("revoked", 0)
+    assert env.client.revokes == [[0]] and env.client.tree == [0]
+    assert len(env.client.inserts) == 1
+    assert await env.batcher.flush(env.profile, CRED_DEF) == 0
+
+
+async def test_cli1_revoke_after_an_unsent_insert_inserts_then_zeroes(env: Env) -> None:
+    record = await issued(env)
+    env.client.fail_next_insert = KanonInternalError("connection reset")
+    assert await env.batcher.flush(env.profile, CRED_DEF) == 1
+    assert env.client.tree == []
+    (out,) = await env.batcher.revoke_cred_exs(env.profile, [record.cred_ex_id])
+    assert (out.state, out.index) == ("revoked", 0)
+    assert env.client.tree == [0] and env.client.revokes == [[0]]
+
+
+async def test_cli1_revoke_while_inserts_are_refused_still_zeroes_a_landed_leaf(env: Env) -> None:
+    first, second = await issued(env), await issued(env, {**HOLDER["values"], "gpa": {"raw": "351", "encoded": "351"}})
+    env.client.lose_next_receipt = True
+    await env.batcher.flush(env.profile, CRED_DEF)
+    leaf_of = {r.cred_ex_id: int(str((await env.record(r.cred_ex_id)).leaf)) for r in (first, second)}
+    landed, unsent = (first, second) if env.client.tree[0] == leaf_of[first.cred_ex_id] else (second, first)
+    env.client.seen.pop(leaf_of[unsent.cred_ex_id])
+    env.client.tree = env.client.tree[:1]
+    env.client.fail_next_insert = KanonContractError(ContractRevert("OrgNotApproved", ()))
+    out = await env.batcher.revoke_cred_exs(env.profile, [landed.cred_ex_id, unsent.cred_ex_id])
+    assert [(r.state, r.index) for r in out] == [("revoked", 0), ("revoked", None)]
+    assert env.client.revokes == [[0]] and env.client.tree == [0]
+
+
+async def test_a_refused_insert_is_not_unconfirmed(env: Env) -> None:
+    record = await issued(env)
+    env.client.fail_next_insert = KanonContractError(ContractRevert("EnforcedPause", ()))
+    await env.batcher.flush(env.profile, CRED_DEF)
+    assert (await env.record(record.cred_ex_id)).insert_unconfirmed is False
+    await env.batcher.revoke_cred_exs(env.profile, [record.cred_ex_id])
+    assert env.client.inserts == [[int(HOLDER["leaf"])]] and env.client.revokes == []
+
+
+async def test_revoked_before_issue_never_gets_a_leaf(env: Env) -> None:
+    record = await committed(env)
+    await env.batcher.revoke_cred_exs(env.profile, [record.cred_ex_id])
+    await env.listener.on_credential_issued(env.profile, record)
+    rec = await env.record(record.cred_ex_id)
+    assert rec.state == "revoked" and rec.leaf is None
+
+
+async def test_revoke_unknown_cred_ex_id_sends_nothing(env: Env) -> None:
+    record = await issued(env)
+    await env.batcher.flush(env.profile, CRED_DEF)
+    with pytest.raises(Exception, match="no Kanon revocation record"):
+        await env.batcher.revoke_cred_exs(env.profile, [record.cred_ex_id, "nope"])
+    assert env.client.revokes == []
+
+
+async def test_revoke_indices_chunks_by_max_revoke(env: Env) -> None:
+    env.client.tree = list(range(1, 41))
+    txs = await env.batcher.revoke_indices(env.profile, CRED_DEF, list(range(33)) + [5])
+    assert [len(c) for c in env.client.revokes] == [32, 1]
+    assert len(txs) == 2
+
+
+async def test_revoke_indices_marks_records(env: Env) -> None:
+    record = await issued(env)
+    await env.batcher.flush(env.profile, CRED_DEF)
+    await env.batcher.revoke_indices(env.profile, CRED_DEF, [0])
+    assert (await env.record(record.cred_ex_id)).state == "revoked"
+
+
+async def test_timer_flushes_queue(env: Env) -> None:
+    batcher = KanonLeafBatcher(env.service, interval_s=0.05)  # type: ignore[arg-type]
+    listener = KanonRevocationListener(env.service, batcher)  # type: ignore[arg-type]
+    record = exchange(env.profile, HOLDER["entropy"], values=HOLDER["values"])
+    await listener.on_request_received(env.profile, record)
+    await listener.prepare_issue(env.profile, record)
+    await listener.on_credential_issued(env.profile, record)
+    for _ in range(50):
+        if (await env.record(record.cred_ex_id)).state == "active":
+            break
+        await asyncio.sleep(0.02)
+    assert (await env.record(record.cred_ex_id)).state == "active"
+    await batcher.close()
+
+
+async def test_flush_at_count_wakes_batcher(env: Env) -> None:
+    batcher = KanonLeafBatcher(env.service, interval_s=3600, flush_at=2)  # type: ignore[arg-type]
+    listener = KanonRevocationListener(env.service, batcher)  # type: ignore[arg-type]
+    records = []
+    for gpa in ("350", "351"):
+        record = exchange(env.profile, HOLDER["entropy"], values={**HOLDER["values"], "gpa": {"raw": gpa, "encoded": gpa}})
+        await listener.on_request_received(env.profile, record)
+        await listener.prepare_issue(env.profile, record)
+        await listener.on_credential_issued(env.profile, record)
+        records.append(record)
+    for _ in range(50):
+        if env.client.inserts:
+            break
+        await asyncio.sleep(0.02)
+    assert [len(i) for i in env.client.inserts] == [2]
+    await batcher.close()
+
+
+async def test_issuer_hooks_wrap_the_manager(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    record = exchange(env.profile, HOLDER["entropy"], values=HOLDER["values"])
+
+    async def receive(self: Any, *args: Any, **kwargs: Any) -> V20CredExRecord:
+        return record
+
+    async def issue(self: Any, *args: Any, **kwargs: Any) -> tuple[V20CredExRecord, str]:
+        return record, "message"
+
+    async def boom(profile: Profile, rec: V20CredExRecord) -> None:
+        raise RuntimeError("listener bug")
+
+    monkeypatch.setattr(V20CredManager, "receive_request", receive)
+    monkeypatch.setattr(V20CredManager, "issue_credential", issue)
+    install_issuer_hooks(lambda profile: env.listener)
+    manager = V20CredManager(env.profile)
+    assert await manager.receive_request(None, None, None) is record  # type: ignore[arg-type]
+    assert (await env.record(record.cred_ex_id)).state == "committed"
+    assert await manager.issue_credential(record) == (record, "message")
+    assert (await env.record(record.cred_ex_id)).state == "queued"
+
+    monkeypatch.setattr(env.listener, "on_request_received", boom)
+    assert await manager.receive_request(None, None, None) is record  # type: ignore[arg-type]
+    install_issuer_hooks(lambda profile: env.listener)
+    assert getattr(V20CredManager.receive_request, listener_module._PATCH_FLAG)
+
+
+def hooked_manager(env: Env, monkeypatch: pytest.MonkeyPatch, record: V20CredExRecord) -> tuple[V20CredManager, list[int]]:
+    issued_calls: list[int] = []
+
+    async def receive(self: Any, *args: Any, **kwargs: Any) -> V20CredExRecord:
+        return record
+
+    async def issue(self: Any, *args: Any, **kwargs: Any) -> tuple[V20CredExRecord, str]:
+        issued_calls.append(1)
+        return record, "message"
+
+    monkeypatch.setattr(V20CredManager, "receive_request", receive)
+    monkeypatch.setattr(V20CredManager, "issue_credential", issue)
+    install_issuer_hooks(lambda profile: env.listener)
+    return V20CredManager(env.profile), issued_calls
+
+
+async def test_cli3_rpc_down_blocks_issue_until_the_chain_answers(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    record = exchange(env.profile, HOLDER["entropy"], values=HOLDER["values"])
+    manager, issued_calls = hooked_manager(env, monkeypatch, record)
+    healthy = env.client.revocation_of
+
+    async def down(cred_def_id: str) -> Optional[str]:
+        raise KanonInternalError("rpc down")
+
+    monkeypatch.setattr(env.client, "revocation_of", down)
+    assert await manager.receive_request(None, None, None) is record  # type: ignore[arg-type]
+    with pytest.raises(KanonInternalError):
+        await manager.issue_credential(record)
+    await settle_events()
+    assert issued_calls == []
+    assert env.events == [{"event": "kanon::revocation::failed", "cred_ex_id": record.cred_ex_id, "error": "rpc down"}]
+
+    monkeypatch.setattr(env.client, "revocation_of", healthy)
+    assert await manager.issue_credential(record) == (record, "message")
+    rec = await env.record(record.cred_ex_id)
+    assert rec.state == "queued" and rec.leaf == HOLDER["leaf"]
+
+
+async def test_cli3_attr_names_read_failure_blocks_issue(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    record = exchange(env.profile, HOLDER["entropy"], values=HOLDER["values"])
+    manager, issued_calls = hooked_manager(env, monkeypatch, record)
+    healthy = env.client.cred_def_attr_names
+
+    async def down(cred_def_id: str) -> list[str]:
+        raise KanonInternalError("rpc down")
+
+    assert await manager.receive_request(None, None, None) is record  # type: ignore[arg-type]
+    monkeypatch.setattr(env.client, "cred_def_attr_names", down)
+    with pytest.raises(KanonInternalError):
+        await manager.issue_credential(record)
+    assert issued_calls == [] and (await env.record(record.cred_ex_id)).state == "committed"
+
+    monkeypatch.setattr(env.client, "cred_def_attr_names", healthy)
+    await manager.issue_credential(record)
+    assert (await env.record(record.cred_ex_id)).state == "queued"

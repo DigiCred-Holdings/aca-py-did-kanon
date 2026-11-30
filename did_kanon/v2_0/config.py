@@ -1,0 +1,250 @@
+from __future__ import annotations
+
+import ipaddress
+import os
+import re
+from dataclasses import dataclass, field
+from typing import Any, Literal, Mapping, Optional
+from urllib.parse import urlsplit, urlunsplit
+
+from did_kanon.v2_0.identifiers import build_org_did, is_uuid_v4, is_valid_vdr_name
+
+KeyBackend = Literal["env", "aws", "azure"]
+Ver001Mode = Literal["reject", "warn"]
+
+MAX_CACHE_TTL_SECONDS = 60
+
+_ADDRESS_RE = re.compile("0x[0-9a-fA-F]{40}")
+_PRIVATE_KEY_RE = re.compile("(0x)?[0-9a-fA-F]{64}")
+
+_FORBIDDEN_SETTINGS = (
+    "address_book",
+    "addresses",
+    "deployment",
+    "registries",
+    "org_registry",
+    "did_registry",
+    "schema_registry",
+    "cred_def_registry",
+    "revocation_registry",
+    "vdr_info",
+)
+_FORBIDDEN_ENV = ("KANON_ADDRESS_BOOK", "KANON_DEPLOYMENT_FILE", "KANON_REGISTRIES")
+
+
+class KanonConfigError(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class KanonV2Config:
+    chain_id: int
+    rpc_urls: tuple[str, ...]
+    resolver_registry: str
+    vdr: str
+    org_id: Optional[str] = None
+    operator_key: Optional[str] = field(default=None, repr=False)
+    key_backend: KeyBackend = "env"
+    key_prefix: Optional[str] = None
+    aws_region: Optional[str] = None
+    aws_endpoint: Optional[str] = None
+    vault_url: Optional[str] = None
+    ver001: Ver001Mode = "reject"
+    cache_ttl_seconds: int = MAX_CACHE_TTL_SECONDS
+    tx_timeout_seconds: int = 120
+    batch_interval_s: int = 5
+    allow_insecure_rpc: bool = False
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.chain_id, int) or isinstance(self.chain_id, bool) or self.chain_id <= 0:
+            raise KanonConfigError("chain_id must be a positive integer")
+        if not self.rpc_urls:
+            raise KanonConfigError("rpc_urls must list at least one RPC URL")
+        for url in self.rpc_urls:
+            parts = urlsplit(url)
+            if parts.scheme not in ("http", "https") or not parts.hostname:
+                raise KanonConfigError(f"rpc_urls entry is not an http(s) URL: {redact_url(url)}")
+            if parts.scheme == "http" and not _is_loopback(parts.hostname) and not self.allow_insecure_rpc:
+                raise KanonConfigError(
+                    f"rpc_urls entry {redact_url(url)} is plain http to a non loopback host, use https "
+                    "or set allow_insecure_rpc for a private network"
+                )
+        if _ADDRESS_RE.fullmatch(self.resolver_registry) is None:
+            raise KanonConfigError("resolver_registry must be a 0x prefixed 20 byte address")
+        if not is_valid_vdr_name(self.vdr):
+            raise KanonConfigError(f"vdr is not a valid VDR name: {self.vdr!r}")
+        if self.org_id is not None and not is_uuid_v4(self.org_id):
+            raise KanonConfigError("org_id must be a lowercase RFC 9562 version 4 uuid")
+        if self.operator_key is not None and _PRIVATE_KEY_RE.fullmatch(self.operator_key) is None:
+            raise KanonConfigError("operator_key must be a 32 byte hex private key")
+        if self.key_backend not in ("env", "aws", "azure"):
+            raise KanonConfigError(f"unsupported key_backend: {self.key_backend!r}")
+        if self.key_backend == "azure" and not self.vault_url:
+            raise KanonConfigError("vault_url is required for the azure key backend")
+        if self.key_backend != "env" and self.operator_key is not None:
+            raise KanonConfigError("operator_key is only used by the env key backend")
+        if self.ver001 not in ("reject", "warn"):
+            raise KanonConfigError("ver001 must be 'reject' or 'warn'")
+        if not 0 <= self.cache_ttl_seconds <= MAX_CACHE_TTL_SECONDS:
+            raise KanonConfigError(f"cache_ttl_seconds must be between 0 and {MAX_CACHE_TTL_SECONDS}")
+        if self.tx_timeout_seconds <= 0:
+            raise KanonConfigError("tx_timeout_seconds must be positive")
+        if self.batch_interval_s <= 0:
+            raise KanonConfigError("batch_interval_s must be positive")
+
+    @property
+    def read_only(self) -> bool:
+        return self.key_backend == "env" and self.operator_key is None
+
+    @property
+    def org_did(self) -> Optional[str]:
+        return build_org_did(self.vdr, self.org_id) if self.org_id else None
+
+    def redacted(self) -> dict[str, Any]:
+        return {
+            "chain_id": self.chain_id,
+            "rpc_urls": [redact_url(u) for u in self.rpc_urls],
+            "resolver_registry": self.resolver_registry,
+            "vdr": self.vdr,
+            "org_id": self.org_id,
+            "key_backend": self.key_backend,
+            "read_only": self.read_only,
+            "ver001": self.ver001,
+            "allow_insecure_rpc": self.allow_insecure_rpc,
+        }
+
+    @property
+    def insecure_rpc_urls(self) -> list[str]:
+        return [redact_url(u) for u in self.rpc_urls if urlsplit(u).scheme == "http" and not _is_loopback(urlsplit(u).hostname)]
+
+    @classmethod
+    def from_settings(cls, settings: Mapping[str, Any]) -> "KanonV2Config":
+        forbidden = [k for k in _FORBIDDEN_SETTINGS if k in settings]
+        if forbidden:
+            raise KanonConfigError(
+                f"registry addresses are read from the resolver registry, remove: {', '.join(forbidden)}"
+            )
+        return cls(
+            chain_id=_int(settings.get("chain_id"), "chain_id"),
+            rpc_urls=_url_list(settings.get("rpc_urls")),
+            resolver_registry=_required_str(settings.get("resolver_registry"), "resolver_registry"),
+            vdr=_required_str(settings.get("vdr"), "vdr"),
+            org_id=_optional_str(settings.get("org_id")),
+            operator_key=_optional_str(settings.get("operator_key")),
+            key_backend=(_optional_str(settings.get("key_backend")) or "env").lower(),  # type: ignore[arg-type]
+            key_prefix=_optional_str(settings.get("key_prefix")),
+            aws_region=_optional_str(settings.get("aws_region")),
+            aws_endpoint=_optional_str(settings.get("aws_endpoint")),
+            vault_url=_optional_str(settings.get("vault_url")),
+            ver001=(_optional_str(settings.get("ver001")) or "reject").lower(),  # type: ignore[arg-type]
+            cache_ttl_seconds=_int(settings.get("cache_ttl_seconds", MAX_CACHE_TTL_SECONDS), "cache_ttl_seconds"),
+            tx_timeout_seconds=_int(settings.get("tx_timeout_seconds", 120), "tx_timeout_seconds"),
+            batch_interval_s=_int(settings.get("batch_interval_s", 5), "batch_interval_s"),
+            allow_insecure_rpc=_bool(settings.get("allow_insecure_rpc"), "allow_insecure_rpc"),
+        )
+
+    @classmethod
+    def from_environment(cls, env: Optional[Mapping[str, str]] = None) -> "KanonV2Config":
+        e = os.environ if env is None else env
+        forbidden = [k for k in _FORBIDDEN_ENV if e.get(k)]
+        if forbidden:
+            raise KanonConfigError(
+                f"registry addresses are read from the resolver registry, unset: {', '.join(forbidden)}"
+            )
+        return cls.from_settings(
+            {
+                "chain_id": e.get("KANON_CHAIN_ID"),
+                "rpc_urls": e.get("KANON_RPC_URLS"),
+                "resolver_registry": e.get("KANON_RESOLVER_REGISTRY"),
+                "vdr": e.get("KANON_VDR"),
+                "org_id": e.get("KANON_ORG_ID"),
+                "operator_key": e.get("KANON_OPERATOR_KEY"),
+                "key_backend": e.get("KANON_KEY_BACKEND"),
+                "key_prefix": e.get("KANON_KEY_PREFIX"),
+                "aws_region": e.get("KANON_KEY_AWS_REGION") or e.get("AWS_REGION"),
+                "aws_endpoint": e.get("KANON_KEY_AWS_ENDPOINT"),
+                "vault_url": e.get("KANON_KEY_VAULT_URL"),
+                "ver001": e.get("KANON_VER001"),
+                "cache_ttl_seconds": e.get("KANON_CACHE_TTL_SECONDS") or MAX_CACHE_TTL_SECONDS,
+                "tx_timeout_seconds": e.get("KANON_TX_TIMEOUT_SECONDS") or 120,
+                "batch_interval_s": e.get("KANON_BATCH_INTERVAL_S") or 5,
+                "allow_insecure_rpc": e.get("KANON_ALLOW_INSECURE_RPC"),
+            }
+        )
+
+
+def redact_url(url: str) -> str:
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return ""
+    netloc = parts.hostname or ""
+    if parts.port:
+        netloc = f"{netloc}:{parts.port}"
+    return urlunsplit((parts.scheme, netloc, "", "", ""))
+
+
+def _optional_str(value: Any) -> Optional[str]:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise KanonConfigError(f"expected a string, got {type(value).__name__}")
+    stripped = value.strip()
+    return stripped or None
+
+
+def _required_str(value: Any, name: str) -> str:
+    s = _optional_str(value)
+    if s is None:
+        raise KanonConfigError(f"{name} is required")
+    return s
+
+
+def _int(value: Any, name: str) -> int:
+    if value is None or value == "":
+        raise KanonConfigError(f"{name} is required")
+    if isinstance(value, bool):
+        raise KanonConfigError(f"{name} must be an integer")
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and re.fullmatch("[0-9]+", value.strip()):
+        return int(value.strip())
+    raise KanonConfigError(f"{name} must be an integer")
+
+
+def _is_loopback(host: Optional[str]) -> bool:
+    if not host:
+        return False
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _bool(value: Any, name: str) -> bool:
+    if value is None or value == "":
+        return False
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.strip().lower() in ("true", "1", "yes"):
+        return True
+    if isinstance(value, str) and value.strip().lower() in ("false", "0", "no"):
+        return False
+    raise KanonConfigError(f"{name} must be true or false")
+
+
+def _url_list(value: Any) -> tuple[str, ...]:
+    if value is None:
+        raise KanonConfigError("rpc_urls is required")
+    if isinstance(value, str):
+        items = [v.strip() for v in value.split(",")]
+    elif isinstance(value, (list, tuple)):
+        items = [_required_str(v, "rpc_urls entry") for v in value]
+    else:
+        raise KanonConfigError("rpc_urls must be a list of URLs or a comma separated string")
+    urls = tuple(v for v in items if v)
+    if not urls:
+        raise KanonConfigError("rpc_urls must list at least one RPC URL")
+    return urls
