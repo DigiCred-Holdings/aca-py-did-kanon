@@ -9,7 +9,7 @@ from acapy_agent.wallet.base import BaseWallet
 from acapy_agent.wallet.did_info import DIDInfo
 from acapy_agent.wallet.error import WalletDuplicateError, WalletNotFoundError
 from acapy_agent.wallet.key_type import ED25519
-from acapy_agent.wallet.util import b58_to_bytes
+from acapy_agent.wallet.util import b58_to_bytes, bytes_to_b58
 
 from did_kanon.v2_0.converters import (
     DidDocumentError,
@@ -18,19 +18,20 @@ from did_kanon.v2_0.converters import (
     multibase_b58,
 )
 from did_kanon.v2_0.did.did_method import KANON
-from did_kanon.v2_0.errors import KanonWriteRejected
+from did_kanon.v2_0.errors import KanonNotFound, KanonWriteRejected
 from did_kanon.v2_0.service import KanonService
 
 LOGGER = logging.getLogger(__name__)
 
 PRIMARY_KEY_FRAGMENT = "key-1"
+_ED25519_MULTICODEC = b"\xed\x01"
 
 
 @dataclass(frozen=True)
 class DidWriteResult:
     did: str
-    tx_hash: str
-    block_number: int
+    tx_hash: Optional[str]
+    block_number: Optional[int]
     did_document: dict[str, Any]
     did_status: str
     verkey: Optional[str] = None
@@ -66,6 +67,18 @@ def initial_document(verkey_b58: str, services: Optional[list[dict[str, Any]]]) 
     return doc
 
 
+def _ed25519_verkeys(document: dict[str, Any]) -> list[str]:
+    out: list[str] = []
+    for vm in document.get("verificationMethod", []):
+        value = vm.get("publicKeyMultibase")
+        if vm.get("type") != "Ed25519VerificationKey2020" or not isinstance(value, str) or not value.startswith("z"):
+            continue
+        raw = b58_to_bytes(value[1:])
+        if raw.startswith(_ED25519_MULTICODEC) and len(raw) == len(_ED25519_MULTICODEC) + 32:
+            out.append(bytes_to_b58(raw[len(_ED25519_MULTICODEC):]))
+    return out
+
+
 def _to_struct(did: str, document: dict[str, Any]) -> tuple[Any, ...]:
     try:
         return did_document_to_struct(did, document)
@@ -91,6 +104,9 @@ class KanonOrgDidRegistrar:
     ) -> DidWriteResult:
         signer = await self._service.signer(profile)
         did = signer.org_did
+        adopted = await self._adopt(profile, did, signer.vdr, signer.org_uuid)
+        if adopted is not None:
+            return adopted
         async with profile.session() as session:
             wallet = session.inject(BaseWallet)
             try:
@@ -120,6 +136,48 @@ class KanonOrgDidRegistrar:
                     LOGGER.info("did:kanon: %s already stored in the wallet", did)
 
         return await self._result(did, tx, verkey)
+
+    async def _adopt(self, profile: Profile, did: str, vdr: str, org_uuid: str) -> Optional[DidWriteResult]:
+        """A register tx mined after the agent timed out leaves the DID on chain with a key no DID record names."""
+        try:
+            resolved = await self._service.client.resolve_did(did)
+        except KanonNotFound:
+            return None
+        chain_keys = _ed25519_verkeys(resolved.value)
+        async with profile.session() as session:
+            wallet = session.inject(BaseWallet)
+            try:
+                existing: Optional[DIDInfo] = await wallet.get_local_did(did)
+            except WalletNotFoundError:
+                existing = None
+            if existing is not None:
+                if existing.verkey not in chain_keys:
+                    return None
+                verkey = existing.verkey
+            else:
+                held = None
+                for candidate in chain_keys:
+                    try:
+                        await wallet.get_signing_key(candidate)
+                    except WalletNotFoundError:
+                        continue
+                    held = candidate
+                    break
+                if held is None:
+                    return None
+                verkey = held
+                await wallet.assign_kid_to_key(verkey, f"{did}#{PRIMARY_KEY_FRAGMENT}")
+                await wallet.store_did(
+                    DIDInfo(
+                        did=did,
+                        verkey=verkey,
+                        metadata={"vdr": vdr, "org_id": org_uuid},
+                        method=KANON,
+                        key_type=ED25519,
+                    )
+                )
+                LOGGER.info("did:kanon: adopted %s, already on chain with a key this wallet holds", did)
+        return DidWriteResult(did, None, None, resolved.value, resolved.metadata["kanon"]["didStatus"], verkey)
 
     async def _result(self, did: str, tx: Any, verkey: Optional[str] = None) -> DidWriteResult:
         resolved = await self._service.client.resolve_did(did)
