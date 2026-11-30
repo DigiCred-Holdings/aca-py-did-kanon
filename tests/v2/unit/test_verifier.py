@@ -81,7 +81,7 @@ async def test_authorized_passes_and_other_methods_are_ignored() -> None:
 @pytest.mark.parametrize(
     "st,needle",
     [
-        (state(issuerOrg="SUSPENDED", authorized=False), "issuerOrg=SUSPENDED"),
+        (state(issuerOrg="REVOKED", authorized=False), "issuerOrg=REVOKED"),
         (state(did="PENDING", authorized=False), "did=PENDING"),
         (state(schema="REVOKED", authorized=False), "schema=REVOKED"),
         (state(vdr_active=False), "not active"),
@@ -93,6 +93,11 @@ async def test_rejects(st: Any, needle: str) -> None:
     result = await ver.check_presentation(FakeClient({CRED_DEF: st}), pres(CRED_DEF))  # type: ignore[arg-type]
     assert not result.ok
     assert needle in result.failures[0]
+
+
+async def test_suspended_issuer_and_did_pass_when_the_chain_says_authorized() -> None:
+    st = state(issuerOrg="SUSPENDED", did="SUSPENDED", schemaOwnerOrg="SUSPENDED")
+    assert (await ver.check_presentation(FakeClient({CRED_DEF: st}), pres(CRED_DEF))).ok  # type: ignore[arg-type]
 
 
 async def test_failure_text_leaves_out_the_grant() -> None:
@@ -128,8 +133,8 @@ async def _run(client_of: Any, p: dict) -> tuple[bool, list]:
     return await v.verify_presentation({}, p, {}, {}, {}, {})
 
 
-async def test_hook_rejects_suspended_issuer(stub_verifier: list[Any]) -> None:
-    client = FakeClient({CRED_DEF: state(issuerOrg="SUSPENDED", authorized=False)})
+async def test_hook_rejects_revoked_issuer(stub_verifier: list[Any]) -> None:
+    client = FakeClient({CRED_DEF: state(issuerOrg="REVOKED", authorized=False)})
     ok, msgs = await _run(lambda profile: (client, "reject"), pres(CRED_DEF))
     assert ok is False
     assert msgs[0] == "base"

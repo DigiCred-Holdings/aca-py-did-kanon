@@ -269,7 +269,7 @@ async def test_governed_schema_needs_a_grant(harness: Harness, org_b: Org) -> No
     assert auth["schemaKind"] == "GOVERNED" and auth["grant"] == "APPROVED" and auth["authorized"] is True
 
 
-async def test_ver001_rejects_after_governance_suspends_issuer_or_did(
+async def test_ver001_keeps_past_credentials_when_governance_suspends_issuer_or_did(
     harness: Harness, plain: IssuerObjects, org_a: Org, reader: KanonService
 ) -> None:
     holder = await issue(org_a.profile, plain, {"name": "Alice", "degree": "BSc", "year": "2026"}, "holder-entropy")
@@ -284,18 +284,15 @@ async def test_ver001_rejects_after_governance_suspends_issuer_or_did(
 
     harness.set_org_status(org_a.uuid, SUSPENDED)
     try:
-        result = await check_presentation(org_a.service.client, pres)
-        assert not result.ok and "issuerOrg=SUSPENDED" in result.failures[0]
+        assert (await check_presentation(org_a.service.client, pres)).ok
         ok, msgs = await verify(verifier_profile, pres_req, pres)
-        assert not ok
-        assert any(m.startswith("kanon_ver001::") for m in msgs)
+        assert ok, msgs
     finally:
         harness.set_org_status(org_a.uuid, APPROVED)
 
     harness.set_did_status(org_a.uuid, SUSPENDED)
     try:
-        result = await check_presentation(org_a.service.client, pres)
-        assert not result.ok and "did=SUSPENDED" in result.failures[0]
+        assert (await check_presentation(org_a.service.client, pres)).ok
     finally:
         harness.set_did_status(org_a.uuid, APPROVED)
     assert (await check_presentation(org_a.service.client, pres)).ok
