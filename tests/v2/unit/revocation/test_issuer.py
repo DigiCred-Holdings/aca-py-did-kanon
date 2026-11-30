@@ -59,6 +59,8 @@ class FakeClient:
         self.capacity: Optional[int] = None
         self.next_index: Optional[int] = None
         self.statuses = {"issuerOrg": "APPROVED", "did": "APPROVED", "credDef": "APPROVED"}
+        self.vdr_active = True
+        self.can_issue = True
 
     async def revocation_of(self, cred_def_id: str) -> Optional[str]:
         return self.revocable.get(cred_def_id)
@@ -90,7 +92,10 @@ class FakeClient:
         return {"nextIndex": len(self.tree) if self.next_index is None else self.next_index}
 
     async def cred_def_authorization(self, cred_def_id: str) -> dict[str, Any]:
-        return {"authorization": dict(self.statuses)}
+        return {"vdr": "testvdr", "vdrActive": self.vdr_active, "authorization": dict(self.statuses)}
+
+    async def get_org(self, org_uuid: str, vdr: Optional[str] = None) -> dict[str, Any]:
+        return {"capabilities": {"canIssue": self.can_issue}}
 
     async def leaf_at(self, cred_def_id: str, index: int) -> int:
         return self.tree[index]
@@ -554,6 +559,58 @@ async def test_cli3_attr_names_read_failure_blocks_issue(env: Env, monkeypatch: 
 
     monkeypatch.setattr(env.client, "cred_def_attr_names", healthy)
     await manager.issue_credential(record)
+    assert (await env.record(record.cred_ex_id)).state == "queued"
+
+
+@pytest.mark.parametrize("revocable", [True, False])
+@pytest.mark.parametrize(
+    ("attr", "value", "reason"),
+    [
+        ("issuerOrg", "ARCHIVED", "issuerOrg is ARCHIVED"),
+        ("issuerOrg", "REVOKED", "issuerOrg is REVOKED"),
+        ("did", "REVOKED", "did is REVOKED"),
+        ("did", "ARCHIVED", "did is ARCHIVED"),
+        ("credDef", "ARCHIVED", "credDef is ARCHIVED"),
+        ("credDef", "REVOKED", "credDef is REVOKED"),
+        ("vdr_active", False, "VDR testvdr is not active"),
+        ("can_issue", False, "lacks canIssue"),
+    ],
+)
+async def test_an_issuer_that_can_no_longer_issue_abandons_the_exchange(
+    env: Env, monkeypatch: pytest.MonkeyPatch, revocable: bool, attr: str, value: Any, reason: str
+) -> None:
+    if not revocable:
+        env.client.revocable[CRED_DEF] = None
+    record = exchange(env.profile, HOLDER["entropy"], values=HOLDER["values"])
+    manager, issued_calls = hooked_manager(env, monkeypatch, record)
+    await manager.receive_request(None, None, None)  # type: ignore[arg-type]
+    if attr in env.client.statuses:
+        env.client.statuses[attr] = value
+    else:
+        setattr(env.client, attr, value)
+    with pytest.raises(V20CredManagerError, match=reason):
+        await manager.issue_credential(record)
+    await settle_events()
+    assert issued_calls == [] and env.client.inserts == []
+    assert [(e["event"], reason in e["error"]) for e in env.events] == [("kanon::revocation::failed", True)]
+    async with env.profile.session() as session:
+        leaf = await KanonLeafRecord.retrieve(session, record.cred_ex_id)
+    if revocable:
+        assert leaf is not None and (leaf.state, leaf.attr_names) == ("committed", None)
+    else:
+        assert leaf is None
+
+
+@pytest.mark.parametrize("part", ["issuerOrg", "did", "credDef"])
+async def test_a_suspended_issuer_still_issues_and_its_leaf_waits(
+    env: Env, monkeypatch: pytest.MonkeyPatch, part: str
+) -> None:
+    record = exchange(env.profile, HOLDER["entropy"], values=HOLDER["values"])
+    manager, issued_calls = hooked_manager(env, monkeypatch, record)
+    await manager.receive_request(None, None, None)  # type: ignore[arg-type]
+    env.client.statuses[part] = "SUSPENDED"
+    assert await manager.issue_credential(record) == (record, "message")
+    assert issued_calls == [1]
     assert (await env.record(record.cred_ex_id)).state == "queued"
 
 

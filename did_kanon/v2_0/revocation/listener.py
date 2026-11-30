@@ -26,7 +26,7 @@ from acapy_agent.storage.error import StorageNotFoundError
 
 from did_kanon.v2_0.errors import KanonError, KanonInternalError, KanonWriteRejected
 from did_kanon.v2_0.identifiers import parse_object_id, uuid_to_bytes16
-from did_kanon.v2_0.revocation.batcher import CAPACITY, REGISTRY_FULL, KanonLeafBatcher, emit
+from did_kanon.v2_0.revocation.batcher import CAPACITY, FINAL_STATUSES, REGISTRY_FULL, KanonLeafBatcher, emit
 from did_kanon.v2_0.revocation.encoding import (
     KanonUnbindable,
     attribute_felts,
@@ -128,7 +128,11 @@ class KanonRevocationListener:
         await self._capture(profile, record)
 
     async def prepare_issue(self, profile: Profile, record: V20CredExRecord) -> None:
-        """Runs before the credential is built. Raises KanonError when the chain cannot be read."""
+        """Runs before the credential is built. Raises KanonError when the chain cannot be read, or when the
+        issuer can no longer issue under the cred def."""
+        cred_def_id, _requested = _cred_def_ids(record)
+        if _is_kanon(cred_def_id):
+            await self._check_standing(cred_def_id)
         leaf_record = await self._capture(profile, record)
         if leaf_record is None or leaf_record.state != "committed" or leaf_record.attr_names is not None:
             return
@@ -136,6 +140,22 @@ class KanonRevocationListener:
         leaf_record.attr_names = list(await self._service.client.cred_def_attr_names(leaf_record.cred_def_id))
         async with profile.session() as session:
             await leaf_record.save(session)
+
+    async def _check_standing(self, cred_def_id: str) -> None:
+        """A SUSPENDED org, DID or cred def still issues, and its leaves wait for reinstatement (DD-036)."""
+        client = self._service.client
+        state = await client.cred_def_authorization(cred_def_id)
+        if not state["vdrActive"]:
+            raise KanonWriteRejected(f"VDR {state['vdr']} is not active")
+        auth = state["authorization"]
+        final = [f"{part} is {auth[part]}" for part in ("issuerOrg", "did", "credDef") if auth[part] in FINAL_STATUSES]
+        if final:
+            raise KanonWriteRejected(f"{cred_def_id} can no longer issue: {', '.join(final)}")
+        parsed = parse_object_id(cred_def_id)
+        assert parsed is not None
+        org = await client.get_org(parsed.org_uuid, vdr=parsed.vdr)
+        if not org["capabilities"]["canIssue"]:
+            raise KanonWriteRejected(f"{cred_def_id} can no longer issue: the issuer org lacks canIssue")
 
     async def _check_room(self, profile: Profile, cred_def_id: str) -> None:
         room = CAPACITY - int((await self._service.client.registry_of(cred_def_id))["nextIndex"])

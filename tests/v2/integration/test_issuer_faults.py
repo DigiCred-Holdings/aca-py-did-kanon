@@ -30,7 +30,7 @@ from did_kanon.v2_0.revocation.records import KanonLeafRecord
 from did_kanon.v2_0.service import KanonService
 from tests.v2.integration.anoncreds_flow import bind, issue, present, register_objects, verify
 from tests.v2.integration.conftest import approved_did, new_org
-from tests.v2.integration.harness import REVOKED, Harness, new_profile
+from tests.v2.integration.harness import ARCHIVED, REVOKED, Harness, new_profile
 from tests.v2.integration.test_revocation import V, leaf_record
 
 FAULT_PORT = int(os.environ.get("KANON_V2_FAULT_PORT", "8836"))
@@ -221,6 +221,29 @@ async def test_f46_a_request_naming_another_cred_def_is_refused_before_issuance(
             assert await KanonLeafRecord.retrieve(session, record.cred_ex_id) is None
             stored = await V20CredExRecord.retrieve_by_id(session, record.cred_ex_id)
         assert stored.state == V20CredExRecord.STATE_REQUEST_RECEIVED
+        assert (await org.service.client.registry_of(objs.cred_def_id))["nextIndex"] == 0
+    finally:
+        await org.service.close()
+
+
+@pytest.mark.parametrize(("layer", "status", "reason"), [("org", ARCHIVED, "issuerOrg is ARCHIVED"), ("did", REVOKED, "did is REVOKED")])
+async def test_an_archived_or_revoked_issuer_is_refused_before_issuance(
+    harness: Harness, layer: str, status: int, reason: str
+) -> None:
+    org = await new_org(harness, f"Final {layer} {status}")
+    try:
+        await approved_did(harness, org)
+        objs = await register_objects(org.service, org.profile, org.did)
+        manager = V20CredManager(org.profile)
+        message = await request_message(org.profile, objs.cred_def_id, V["holders"][0]["entropy"])
+        record = await manager.receive_request(message, type("C", (), {"connection_id": "conn-1"})(), None)  # type: ignore[arg-type]
+        (harness.set_org_status if layer == "org" else harness.set_did_status)(org.uuid, status)
+        with pytest.raises(V20CredManagerError, match=reason):
+            await manager.issue_credential(record)
+        async with org.profile.session() as session:
+            stored = await V20CredExRecord.retrieve_by_id(session, record.cred_ex_id)
+        assert stored.state == V20CredExRecord.STATE_REQUEST_RECEIVED and stored.cred_issue is None
+        assert (await leaf_record(org, record.cred_ex_id)).attr_names is None
         assert (await org.service.client.registry_of(objs.cred_def_id))["nextIndex"] == 0
     finally:
         await org.service.close()

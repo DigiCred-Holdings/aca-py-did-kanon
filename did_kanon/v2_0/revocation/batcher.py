@@ -23,7 +23,7 @@ MAX_BACKOFF_S = 300.0
 BLOCKED = "insert unconfirmed and writes refused, retry the revoke"
 CAPACITY = 1 << DEPTH
 REGISTRY_FULL = "revocation registry full, create a new cred def"
-_FINAL_STATUSES = ("REVOKED", "ARCHIVED")
+FINAL_STATUSES = ("REVOKED", "ARCHIVED")
 _STATUS_REVERTS = ("OrgNotApproved", "DidNotApproved", "CredDefNotApproved")
 
 Key = tuple[str, str]
@@ -215,7 +215,7 @@ class KanonLeafBatcher:
             auth = (await self._service.client.cred_def_authorization(cred_def_id))["authorization"]
         except KanonError:
             return False
-        return any(auth[part] in _FINAL_STATUSES for part in ("issuerOrg", "did", "credDef"))
+        return any(auth[part] in FINAL_STATUSES for part in ("issuerOrg", "did", "credDef"))
 
     async def _fail(
         self, profile: Profile, cred_def_id: str, batch: Sequence[KanonLeafRecord], newly: set[str], err: Exception
