@@ -224,11 +224,11 @@ async def _verify_all(
     client: KanonClient, calls: Sequence[tuple[str, tuple[Any, ...]]], head: Head
 ) -> list[Optional[int]]:
     codes: list[Optional[int]] = []
-    for cred_def_id, (proof, root, nonce, reveal_digest, presentation_tag, tag_salt) in calls:
+    for cred_def_id, (proof, root, nonce, digest, presentation_tag, tag_salt) in calls:
         try:
             codes.append(
                 await client.verify_non_revocation(
-                    cred_def_id, proof, root, nonce, reveal_digest, presentation_tag, tag_salt, head
+                    cred_def_id, proof, root, nonce, digest, presentation_tag, tag_salt, head
                 )
             )
         except KanonError:
