@@ -231,9 +231,11 @@ async def test_failed_insert_stays_queued(env: Env) -> None:
     record = await issued(env)
     env.client.fail_next_insert = KanonContractError(ContractRevert("EnforcedPause", ()))
     assert await env.batcher.flush(env.profile, CRED_DEF) == 1
-    assert (await env.record(record.cred_ex_id)).state == "queued"
+    blocked = await env.record(record.cred_ex_id)
+    assert blocked.state == "queued" and blocked.error and "EnforcedPause" in blocked.error
     assert await env.batcher.flush(env.profile, CRED_DEF) == 0
-    assert (await env.record(record.cred_ex_id)).state == "active"
+    landed = await env.record(record.cred_ex_id)
+    assert (landed.state, landed.error) == ("active", None)
 
 
 async def test_duplicate_of_a_revoked_leaf_is_marked_revoked(env: Env) -> None:

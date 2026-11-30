@@ -102,6 +102,7 @@ class KanonLeafBatcher:
                 if isinstance(err, (KanonContractError, KanonWriteRejected)):
                     # Refused before the send or reverted on chain, so these leaves are not on chain.
                     await self._unflag(profile, newly_flagged)
+                await self._note_failure(profile, batch, f"leaf insert failed, retrying: {err}")
                 return len(queued)
             return len(queued) - len(head)
 
@@ -148,6 +149,14 @@ class KanonLeafBatcher:
                 fresh = await KanonLeafRecord.retrieve(session, record.cred_ex_id)
                 if fresh is not None and fresh.state == "queued" and fresh.insert_unconfirmed:
                     fresh.insert_unconfirmed = False
+                    await fresh.save(session)
+
+    async def _note_failure(self, profile: Profile, records: Sequence[KanonLeafRecord], error: str) -> None:
+        async with profile.session() as session:
+            for record in records:
+                fresh = await KanonLeafRecord.retrieve(session, record.cred_ex_id)
+                if fresh is not None and fresh.state == "queued" and fresh.error != error:
+                    fresh.error = error
                     await fresh.save(session)
 
     async def _resolve_unconfirmed(
