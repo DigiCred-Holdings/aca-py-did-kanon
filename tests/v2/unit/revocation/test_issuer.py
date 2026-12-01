@@ -610,6 +610,25 @@ async def test_an_issuer_that_can_no_longer_issue_abandons_the_exchange(
 
 
 @pytest.mark.parametrize("part", ["issuerOrg", "did", "credDef"])
+async def test_a_suspended_issuer_cannot_issue_a_non_revocable_credential(
+    env: Env, monkeypatch: pytest.MonkeyPatch, part: str
+) -> None:
+    env.client.revocable[CRED_DEF] = None
+    record = exchange(env.profile, HOLDER["entropy"], values=HOLDER["values"])
+    manager, issued_calls = hooked_manager(env, monkeypatch, record)
+    await manager.receive_request(None, None, None)  # type: ignore[arg-type]
+    env.client.statuses[part] = "SUSPENDED"
+    with pytest.raises(V20CredManagerError, match=f"can no longer issue: {part} is SUSPENDED"):
+        await manager.issue_credential(record)
+    await settle_events()
+    assert issued_calls == [] and [e["event"] for e in env.events] == ["kanon::revocation::failed"]
+
+    env.client.statuses[part] = "APPROVED"
+    assert await manager.issue_credential(record) == (record, "message")
+    assert issued_calls == [1]
+
+
+@pytest.mark.parametrize("part", ["issuerOrg", "did", "credDef"])
 async def test_a_suspended_issuer_still_issues_and_its_leaf_waits(
     env: Env, monkeypatch: pytest.MonkeyPatch, part: str
 ) -> None:

@@ -26,7 +26,14 @@ from acapy_agent.storage.error import StorageNotFoundError
 
 from did_kanon.v2_0.errors import KanonError, KanonInternalError, KanonWriteRejected
 from did_kanon.v2_0.identifiers import parse_object_id, uuid_to_bytes16
-from did_kanon.v2_0.revocation.batcher import CAPACITY, REGISTRY_FULL, KanonLeafBatcher, emit, unusable_layers
+from did_kanon.v2_0.revocation.batcher import (
+    CAPACITY,
+    ISSUER_LAYERS,
+    REGISTRY_FULL,
+    KanonLeafBatcher,
+    emit,
+    unusable_layers,
+)
 from did_kanon.v2_0.revocation.encoding import (
     KanonUnbindable,
     attribute_felts,
@@ -142,13 +149,18 @@ class KanonRevocationListener:
             await leaf_record.save(session)
 
     async def _check_standing(self, cred_def_id: str) -> None:
-        """A SUSPENDED org, DID or cred def still issues, and its leaves wait for reinstatement (DD-036)."""
+        """Under a revocable cred def a SUSPENDED org, DID or cred def still issues, and its leaf waits for
+        reinstatement (DD-036). A non-revocable credential has no leaf to hold it back, so it needs all three APPROVED."""
         client = self._service.client
         state = await client.cred_def_authorization(cred_def_id)
         if not state["vdrActive"]:
             raise KanonWriteRejected(f"VDR {state['vdr']} is not active")
         auth = state["authorization"]
         refused = unusable_layers(auth)
+        if not refused:
+            pending = [f"{part} is {auth[part]}" for part in ISSUER_LAYERS if auth[part] != "APPROVED"]
+            if pending and not await self._revocable(cred_def_id):
+                refused = pending
         if refused:
             raise KanonWriteRejected(f"{cred_def_id} can no longer issue: {', '.join(refused)}")
         parsed = parse_object_id(cred_def_id)
