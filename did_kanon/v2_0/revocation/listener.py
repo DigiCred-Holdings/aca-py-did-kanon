@@ -26,7 +26,7 @@ from acapy_agent.storage.error import StorageNotFoundError
 
 from did_kanon.v2_0.errors import KanonError, KanonInternalError, KanonWriteRejected
 from did_kanon.v2_0.identifiers import parse_object_id, uuid_to_bytes16
-from did_kanon.v2_0.revocation.batcher import CAPACITY, FINAL_STATUSES, REGISTRY_FULL, KanonLeafBatcher, emit
+from did_kanon.v2_0.revocation.batcher import CAPACITY, REGISTRY_FULL, KanonLeafBatcher, emit, unusable_layers
 from did_kanon.v2_0.revocation.encoding import (
     KanonUnbindable,
     attribute_felts,
@@ -148,9 +148,9 @@ class KanonRevocationListener:
         if not state["vdrActive"]:
             raise KanonWriteRejected(f"VDR {state['vdr']} is not active")
         auth = state["authorization"]
-        final = [f"{part} is {auth[part]}" for part in ("issuerOrg", "did", "credDef") if auth[part] in FINAL_STATUSES]
-        if final:
-            raise KanonWriteRejected(f"{cred_def_id} can no longer issue: {', '.join(final)}")
+        refused = unusable_layers(auth)
+        if refused:
+            raise KanonWriteRejected(f"{cred_def_id} can no longer issue: {', '.join(refused)}")
         parsed = parse_object_id(cred_def_id)
         assert parsed is not None
         org = await client.get_org(parsed.org_uuid, vdr=parsed.vdr)

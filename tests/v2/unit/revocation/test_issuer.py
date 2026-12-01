@@ -58,7 +58,13 @@ class FakeClient:
         self.fail_next_insert: Optional[Exception] = None
         self.capacity: Optional[int] = None
         self.next_index: Optional[int] = None
-        self.statuses = {"issuerOrg": "APPROVED", "did": "APPROVED", "credDef": "APPROVED"}
+        self.statuses = {
+            "issuerOrg": "APPROVED",
+            "did": "APPROVED",
+            "credDef": "APPROVED",
+            "schema": "APPROVED",
+            "schemaOwnerOrg": "APPROVED",
+        }
         self.vdr_active = True
         self.can_issue = True
 
@@ -572,6 +578,8 @@ async def test_cli3_attr_names_read_failure_blocks_issue(env: Env, monkeypatch: 
         ("did", "ARCHIVED", "did is ARCHIVED"),
         ("credDef", "ARCHIVED", "credDef is ARCHIVED"),
         ("credDef", "REVOKED", "credDef is REVOKED"),
+        ("schema", "REVOKED", "schema is REVOKED"),
+        ("schemaOwnerOrg", "REVOKED", "schemaOwnerOrg is REVOKED"),
         ("vdr_active", False, "VDR testvdr is not active"),
         ("can_issue", False, "lacks canIssue"),
     ],
@@ -612,6 +620,19 @@ async def test_a_suspended_issuer_still_issues_and_its_leaf_waits(
     assert await manager.issue_credential(record) == (record, "message")
     assert issued_calls == [1]
     assert (await env.record(record.cred_ex_id)).state == "queued"
+
+
+@pytest.mark.parametrize("part", ["schema", "schemaOwnerOrg"])
+@pytest.mark.parametrize("status", ["SUSPENDED", "ARCHIVED"])
+async def test_a_schema_layer_that_can_still_verify_does_not_stop_issuance(
+    env: Env, monkeypatch: pytest.MonkeyPatch, part: str, status: str
+) -> None:
+    record = exchange(env.profile, HOLDER["entropy"], values=HOLDER["values"])
+    manager, issued_calls = hooked_manager(env, monkeypatch, record)
+    await manager.receive_request(None, None, None)  # type: ignore[arg-type]
+    env.client.statuses[part] = status
+    assert await manager.issue_credential(record) == (record, "message")
+    assert issued_calls == [1]
 
 
 def slow_inserts(env: Env, seconds: float) -> None:
@@ -722,6 +743,21 @@ async def test_a_final_status_refusal_fails_the_leaves_once_and_ends_the_task(en
 
     (out,) = await env.batcher.revoke_cred_exs(env.profile, [record.cred_ex_id])
     assert (out.state, out.index) == ("revoked", None) and env.client.revokes == []
+
+
+@pytest.mark.parametrize("part", ["schema", "schemaOwnerOrg"])
+async def test_a_refused_insert_under_a_revoked_schema_layer_fails_for_good(env: Env, part: str) -> None:
+    record = await issued(env)
+    env.client.statuses["issuerOrg"] = "SUSPENDED"
+    env.client.statuses[part] = "REVOKED"
+    attempts = refuse_inserts(env)
+    batcher = KanonLeafBatcher(env.service, interval_s=0.01)  # type: ignore[arg-type]
+    batcher.enqueue(env.profile, CRED_DEF)
+    await asyncio.sleep(0.2)
+    assert len(attempts) == 1 and not batcher._tasks
+    rec = await env.record(record.cred_ex_id)
+    assert (rec.state, rec.error_kind) == ("failed", "refused") and "can never pass" in str(rec.error)
+    await batcher.close()
 
 
 async def test_a_full_registry_takes_what_fits_and_fails_the_rest(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:

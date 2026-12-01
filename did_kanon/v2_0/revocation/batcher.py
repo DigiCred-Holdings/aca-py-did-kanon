@@ -24,9 +24,18 @@ BLOCKED = "insert unconfirmed and writes refused, retry the revoke"
 CAPACITY = 1 << DEPTH
 REGISTRY_FULL = "revocation registry full, create a new cred def"
 FINAL_STATUSES = ("REVOKED", "ARCHIVED")
+ISSUER_LAYERS = ("issuerOrg", "did", "credDef")
 _STATUS_REVERTS = ("OrgNotApproved", "DidNotApproved", "CredDefNotApproved")
 
 Key = tuple[str, str]
+
+
+def unusable_layers(auth: dict[str, Any]) -> list[str]:
+    """Layers that stop new credentials for good: an issuer layer REVOKED or ARCHIVED, or a schema or schema owner
+    org REVOKED, which makes `authorization` false forever. An ARCHIVED schema layer still verifies."""
+    final = [part for part in ISSUER_LAYERS if auth[part] in FINAL_STATUSES]
+    final += [part for part in ("schema", "schemaOwnerOrg") if auth[part] == "REVOKED"]
+    return [f"{part} is {auth[part]}" for part in final]
 
 
 async def emit(profile: Profile, event: str, payload: dict[str, Any]) -> None:
@@ -204,8 +213,8 @@ class KanonLeafBatcher:
                     await fresh.save(session)
 
     async def _final(self, cred_def_id: str, err: Exception) -> bool:
-        """Whether no later insert of this cred def can succeed. A status refusal is final only once the org, its
-        DID or the cred def is REVOKED or ARCHIVED, since SUSPENDED can be lifted."""
+        """Whether no later insert of this cred def can succeed, or no inserted leaf could ever verify. A status
+        refusal is final only once a layer is unusable for good (`unusable_layers`), since SUSPENDED can be lifted."""
         name = err.error_name if isinstance(err, KanonContractError) else None
         if name in ("RegistryFull", "NotRevocable"):
             return True
@@ -215,7 +224,7 @@ class KanonLeafBatcher:
             auth = (await self._service.client.cred_def_authorization(cred_def_id))["authorization"]
         except KanonError:
             return False
-        return any(auth[part] in FINAL_STATUSES for part in ("issuerOrg", "did", "credDef"))
+        return bool(unusable_layers(auth))
 
     async def _fail(
         self, profile: Profile, cred_def_id: str, batch: Sequence[KanonLeafRecord], newly: set[str], err: Exception
