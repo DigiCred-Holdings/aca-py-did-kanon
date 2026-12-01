@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Mapping, Optional, Sequence
+from typing import Any, Awaitable, Callable, Mapping, Optional, Sequence
 
 from did_kanon.v2_0.client import KanonClient
 from did_kanon.v2_0.contracts.chain import MAX_HEAD_LAG_SECONDS, Head
@@ -36,6 +36,7 @@ BINDING = "kanon_rev_binding"
 RPC = "kanon_rev_rpc"
 STALE = "kanon_rev_stale"
 INVALID = "kanon_rev_invalid"
+VER001 = "ver001"
 
 _SUB_PROOF_SECTIONS = ("revealed_attrs", "revealed_attr_groups", "unrevealed_attrs", "predicates")
 
@@ -130,9 +131,15 @@ async def check_non_revocation(
     pres: Mapping[str, Any],
     now: Callable[[], float] = time.time,
     head: Optional[Head] = None,
+    authorize_at: Optional[Callable[[Head], Awaitable[list[str]]]] = None,
 ) -> Ver002Result:
-    """Every read runs at one head (the one VER-001 used, when given), so one node at one block answers."""
+    """Every read runs at one head (the one VER-001 used, when given), so one node at one block answers.
+
+    `authorize_at` gives the VER-001 failures at the newer head a stale retry moves to. With `head` and without it
+    there is no retry.
+    """
     result = Ver002Result()
+    may_retry = head is None or authorize_at is not None
     kanon = [
         (i, cred_def_id)
         for i, ident in enumerate(pres.get("identifiers") or [])
@@ -206,10 +213,13 @@ async def check_non_revocation(
         calls.append((cred_def_id, (entry.proof, entry.root, nonce, digest, wire.presentation_tag, wire.tag_salt)))
 
     codes = await _verify_all(client, calls, head)
-    if RESULT_ROOT_NOT_ACCEPTED in codes:
+    if RESULT_ROOT_NOT_ACCEPTED in codes and may_retry:
         newer = await _newer_head(client, head, now)
         if newer is not None:
             codes = await _verify_all(client, calls, newer)
+            if authorize_at is not None and await authorize_at(newer):
+                result.failures.extend((VER001, cred_def_id) for cred_def_id, _ in calls)
+                return result
     for (cred_def_id, _), code in zip(calls, codes):
         if code is None:
             result.failures.append((RPC, cred_def_id))

@@ -19,7 +19,7 @@ from aiohttp_apispec import docs, match_info_schema, request_schema
 from marshmallow import fields
 from web3 import Web3
 
-from did_kanon.v2_0.anoncreds.verifier import check_presentation
+from did_kanon.v2_0.anoncreds.verifier import authorizer, check_presentation, presentation_pairs
 from did_kanon.v2_0.did.registrar import KanonOrgDidRegistrar
 from did_kanon.v2_0.errors import KanonError, KanonNotFound, KanonWriteRejected, http_status_for
 from did_kanon.v2_0.identifiers import is_uuid_v4, parse_object_id
@@ -335,7 +335,9 @@ async def check_presentation_route(request: web.Request) -> web.Response:
         return _error(409, "unsupportedFormat", "only anoncreds presentations are checked")
     head = await service.client.head()
     ver001 = await check_presentation(service.client, pres, head)
-    ver002 = await check_non_revocation(service.client, pres_req, pres, head=head)
+    ver002 = await check_non_revocation(
+        service.client, pres_req, pres, head=head, authorize_at=authorizer(service.client, presentation_pairs(pres))
+    )
     return web.json_response(
         {
             "pres_ex_id": record.pres_ex_id,

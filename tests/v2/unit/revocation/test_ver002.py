@@ -344,6 +344,55 @@ async def test_f7_a_head_that_never_moves_gives_up_and_never_goes_back(monkeypat
     assert [c[-1] for c in client.verify_calls] == [77]
 
 
+class AuthChangesClient(MovingHeadClient):
+    """Root accepted only from block 78. The issuer layers from block 78 are `later`."""
+
+    def __init__(self, later: dict[str, str]) -> None:
+        super().__init__(result=lambda digest, root: 0)
+        self.later = later
+        self.result = self._result
+
+    def _result(self, digest: int, root: int) -> int:
+        return 0 if self.verify_calls[-1][-1] >= 78 else 4
+
+    async def cred_def_authorization(self, cred_def_id: str, at: Optional[Head] = None) -> dict[str, Any]:
+        state = await super().cred_def_authorization(cred_def_id, at)
+        if at is not None and at.number >= 78 and self.later:
+            state["authorization"] = {**state["authorization"], **self.later, "authorized": False}
+        return state
+
+
+@pytest.mark.parametrize("later", [{"issuerOrg": "REVOKED"}, {"credDef": "ARCHIVED"}])
+async def test_f7_retry_fails_when_the_issuer_is_not_authorized_at_the_newer_head(
+    monkeypatch: pytest.MonkeyPatch, later: dict[str, str]
+) -> None:
+    monkeypatch.setattr(v2, "STALE_RETRY_SECONDS", 2)
+    monkeypatch.setattr(v2, "STALE_RETRY_POLL_SECONDS", 0.01)
+    client = AuthChangesClient(later)
+    notes = await ver.kanon_notes(client, pres_req(), presentation())  # type: ignore[arg-type]
+    assert notes == [f"kanon_ver002::ver001::{CRED_DEF}"]
+    assert [c[-1] for c in client.verify_calls] == [77, 78]
+
+
+async def test_f7_retry_passes_when_the_issuer_is_authorized_at_both_heads(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(v2, "STALE_RETRY_SECONDS", 2)
+    monkeypatch.setattr(v2, "STALE_RETRY_POLL_SECONDS", 0.01)
+    client = AuthChangesClient({})
+    assert await ver.kanon_notes(client, pres_req(), presentation()) == []  # type: ignore[arg-type]
+    assert [c[-1] for c in client.verify_calls] == [77, 78]
+    assert 78 in client.read_blocks
+
+
+async def test_f7_no_retry_at_a_given_head_without_authorize_at(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(v2, "STALE_RETRY_SECONDS", 2)
+    monkeypatch.setattr(v2, "STALE_RETRY_POLL_SECONDS", 0.01)
+    client = AuthChangesClient({})
+    head = await client.head()
+    result = await v2.check_non_revocation(client, pres_req(), presentation(), head=head)  # type: ignore[arg-type]
+    assert reasons(result) == [v2.STALE]
+    assert [c[-1] for c in client.verify_calls] == [77]
+
+
 async def test_f7_only_root_not_accepted_is_retried() -> None:
     client = MovingHeadClient(result=lambda digest, root: 6)
     assert reasons(await check(client, pres_req(), presentation())) == [v2.INVALID]

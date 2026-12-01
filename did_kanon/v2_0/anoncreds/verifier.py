@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Awaitable, Callable, Optional, Sequence
 
 from did_kanon.v2_0.client import KanonClient
 from did_kanon.v2_0.contracts.chain import Head
@@ -126,6 +126,15 @@ async def check_pairs(
     return result
 
 
+def authorizer(
+    client: KanonClient, pairs: Sequence[Pair], now: Callable[[], float] = time.time
+) -> Callable[[Head], Awaitable[list[str]]]:
+    async def failures_at(head: Head) -> list[str]:
+        return (await check_pairs(client, pairs, head, now)).failures
+
+    return failures_at
+
+
 async def _check_authorization(client: KanonClient, cred_def_id: str, head: Head, result: Ver001Result) -> bool:
     parsed = parse_object_id(cred_def_id)
     if parsed is None or parsed.type != "CLAIM_DEF":
@@ -182,7 +191,13 @@ async def kanon_notes(
         ver001 = Ver001Result(failures=[f"check errored: {type(err).__name__}"])
     notes = _notes(ver001)
     try:
-        notes.extend((await check_non_revocation(client, pres_req, pres, now=now, head=head)).notes())
+        notes.extend(
+            (
+                await check_non_revocation(
+                    client, pres_req, pres, now=now, head=head, authorize_at=authorizer(client, pairs, now)
+                )
+            ).notes()
+        )
     except Exception as err:
         LOGGER.exception("did:kanon: VER-002 check errored, rejecting")
         notes.append(f"kanon_ver002::check errored: {type(err).__name__}")

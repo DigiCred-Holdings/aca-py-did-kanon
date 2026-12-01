@@ -180,7 +180,8 @@ def _check_route(service: KanonService, monkeypatch: pytest.MonkeyPatch, record:
     async def ver001(client: Any, pres: Any, at: Any = None) -> Ver001Result:
         return Ver001Result(checked=["c"])
 
-    async def ver002(client: Any, req: Any, pres: Any, head: Any = None) -> Ver002Result:
+    async def ver002(client: Any, req: Any, pres: Any, head: Any = None, authorize_at: Any = None) -> Ver002Result:
+        assert callable(authorize_at)
         return Ver002Result(checked=["c"], failures=[] if ver002_ok else [("kanon_rev_stale", "c")])
 
     monkeypatch.setattr(routes.V20PresExRecord, "retrieve_by_id", retrieve)
