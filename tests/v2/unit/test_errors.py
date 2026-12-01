@@ -3,6 +3,7 @@ from __future__ import annotations
 from eth_abi import encode
 from eth_utils import keccak
 
+from did_kanon.v2_0.contracts.abis import load_abi
 from did_kanon.v2_0.errors import (
     KanonContractError,
     KanonInternalError,
@@ -24,6 +25,14 @@ def test_decodes_custom_error() -> None:
     assert revert.name == "NotOrgMember"
     assert revert.args[0] == ORG
     assert revert.args[1].lower() == ADDR
+
+
+def test_decodes_governance_org_not_closable() -> None:
+    data = keccak(text="GovernanceOrgNotClosable(bytes16)")[:4] + encode(["bytes16"], [ORG])
+    revert = decode_revert(data)
+    assert revert is not None and revert.name == "GovernanceOrgNotClosable" and revert.args == (ORG,)
+    for contract in ("KanonOrgRegistry", "KanonDidRegistry"):
+        assert any(e.get("name") == "GovernanceOrgNotClosable" for e in load_abi(contract))
 
 
 def test_decodes_enum_args() -> None:

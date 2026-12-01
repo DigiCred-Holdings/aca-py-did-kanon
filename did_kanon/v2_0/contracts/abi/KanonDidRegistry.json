@@ -134,6 +134,17 @@
  {
   "inputs": [
    {
+    "internalType": "bytes16",
+    "name": "orgId",
+    "type": "bytes16"
+   }
+  ],
+  "name": "GovernanceOrgNotClosable",
+  "type": "error"
+ },
+ {
+  "inputs": [
+   {
     "internalType": "bytes32",
     "name": "id",
     "type": "bytes32"
