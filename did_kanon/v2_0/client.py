@@ -325,19 +325,21 @@ class KanonClient:
         }
         return Resolved(value, {"kanon": {"vdr": p.vdr, "vdrActive": active}})
 
-    async def leaf_at(self, cred_def_id: str, index: int) -> int:
+    async def leaf_at(self, cred_def_id: str, index: int, at: Optional[Head] = None) -> int:
         p = _object(cred_def_id, "CLAIM_DEF")
         contracts = await self._chain.vdr(p.vdr)
         return int(
-            await self._rev_read(contracts, "leafAt", uuid_to_bytes16(p.org_uuid), uuid_to_bytes16(p.object_uuid), index)
+            await self._rev_read(
+                contracts, "leafAt", uuid_to_bytes16(p.org_uuid), uuid_to_bytes16(p.object_uuid), index, at=at
+            )
         )
 
-    async def leaf_index_of(self, cred_def_id: str, leaf: int) -> Optional[int]:
+    async def leaf_index_of(self, cred_def_id: str, leaf: int, at: Optional[Head] = None) -> Optional[int]:
         """The index `leaf` was inserted at, None when it is not on chain. Works in every status and while paused."""
         p = _object(cred_def_id, "CLAIM_DEF")
         contracts = await self._chain.vdr(p.vdr)
         found, index = await self._rev_read(
-            contracts, "leafIndexOf", uuid_to_bytes16(p.org_uuid), uuid_to_bytes16(p.object_uuid), leaf
+            contracts, "leafIndexOf", uuid_to_bytes16(p.org_uuid), uuid_to_bytes16(p.object_uuid), leaf, at=at
         )
         return int(index) if found else None
 

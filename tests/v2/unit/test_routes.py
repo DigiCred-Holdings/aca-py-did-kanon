@@ -277,3 +277,60 @@ async def test_get_org_never_loads_the_private_key(monkeypatch: pytest.MonkeyPat
         "signer": {"address": address, "member": True, "admin": True, "invited": False},
         "pending_admin": None,
     }
+
+
+async def _status_with_chain(
+    service: KanonService, monkeypatch: pytest.MonkeyPatch, leaf_at: int, found: Optional[int]
+) -> tuple[dict[str, Any], list[Any]]:
+    from did_kanon.v2_0.revocation.records import KanonLeafRecord
+
+    context = await make_context(service)
+    async with context.profile.session() as session:
+        await KanonLeafRecord(cred_ex_id="cx", cred_def_id="cd", state="active", leaf="7", index=3).save(session)
+    head = object()
+    seen: list[Any] = []
+
+    async def get_head() -> Any:
+        return head
+
+    async def get_leaf(cred_def_id: str, index: int, at: Any = None) -> int:
+        seen.append(at)
+        return leaf_at
+
+    async def get_index(cred_def_id: str, leaf: int, at: Any = None) -> Optional[int]:
+        seen.append(at)
+        assert leaf == 7
+        return found
+
+    monkeypatch.setattr(service.client, "head", get_head)
+    monkeypatch.setattr(service.client, "leaf_at", get_leaf)
+    monkeypatch.setattr(service.client, "leaf_index_of", get_index)
+    monkeypatch.setattr(service.listener, "ensure_resumed", lambda profile: _noop())
+    resp = await routes.revocation_status(FakeRequest(context, cred_ex_id="cx"))
+    return body(resp), [s is head for s in seen]
+
+
+async def _noop() -> None:
+    return None
+
+
+async def test_revocation_status_unknown_until_the_node_has_the_insert(
+    service: KanonService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out, pinned = await _status_with_chain(service, monkeypatch, leaf_at=0, found=None)
+    assert out["onChainLeafIsZero"] is None and out["state"] == "active"
+    assert pinned == [True, True]
+
+
+async def test_revocation_status_zero_leaf_is_revoked_when_the_insert_is_on_chain(
+    service: KanonService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out, pinned = await _status_with_chain(service, monkeypatch, leaf_at=0, found=3)
+    assert out["onChainLeafIsZero"] is True
+    assert pinned == [True, True]
+
+
+async def test_revocation_status_live_leaf(service: KanonService, monkeypatch: pytest.MonkeyPatch) -> None:
+    out, pinned = await _status_with_chain(service, monkeypatch, leaf_at=7, found=None)
+    assert out["onChainLeafIsZero"] is False
+    assert pinned == [True]

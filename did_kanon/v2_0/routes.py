@@ -402,6 +402,19 @@ async def reissue(request: web.Request) -> web.Response:
     return web.json_response(revoked[0].serialize())
 
 
+async def _on_chain_zero(service: KanonService, record: KanonLeafRecord) -> Optional[bool]:
+    if record.index is None:
+        return None
+    # Both reads at one head. leafAt is also 0 on a node that has not imported the insert yet, so that is None.
+    head = await service.client.head()
+    if await service.client.leaf_at(record.cred_def_id, record.index, at=head) != 0:
+        return False
+    if record.leaf is None:
+        return None
+    found = await service.client.leaf_index_of(record.cred_def_id, int(str(record.leaf)), at=head)
+    return True if found == record.index else None
+
+
 @docs(tags=[TAG], summary="KNR-2 state of one issued credential")
 @match_info_schema(CredExIdSchema())
 @tenant_authentication
@@ -413,9 +426,7 @@ async def revocation_status(request: web.Request) -> web.Response:
         record = await KanonLeafRecord.retrieve(session, request.match_info["cred_ex_id"])
     if record is None:
         raise KanonNotFound("no Kanon revocation record for this cred_ex_id")
-    on_chain_zero = None
-    if record.index is not None:
-        on_chain_zero = await service.client.leaf_at(record.cred_def_id, record.index) == 0
+    on_chain_zero = await _on_chain_zero(service, record)
     return web.json_response(
         {
             "cred_ex_id": record.cred_ex_id,
