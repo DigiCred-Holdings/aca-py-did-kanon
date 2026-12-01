@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from typing import Any, Literal, Optional
 
 from acapy_agent.core.profile import ProfileSession
@@ -53,7 +53,9 @@ class KanonLeafRecord:
 
     @classmethod
     def _load(cls, record: StorageRecord) -> "KanonLeafRecord":
-        return cls(**json.loads(record.value))
+        # Drop fields a newer build added, so rolling the agent image back does not break every stored record.
+        known = {f.name for f in fields(cls)}
+        return cls(**{k: v for k, v in json.loads(record.value).items() if k in known})
 
     @classmethod
     async def retrieve(cls, session: ProfileSession, cred_ex_id: str) -> Optional["KanonLeafRecord"]:

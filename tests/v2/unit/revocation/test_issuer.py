@@ -35,7 +35,7 @@ from did_kanon.v2_0.revocation import batcher as batcher_module
 from did_kanon.v2_0.revocation import listener as listener_module
 from did_kanon.v2_0.revocation.batcher import BLOCKED, REGISTRY_FULL, KanonLeafBatcher
 from did_kanon.v2_0.revocation.listener import KanonRevocationListener, install_issuer_hooks
-from did_kanon.v2_0.revocation.records import KanonLeafRecord
+from did_kanon.v2_0.revocation.records import RECORD_TYPE, KanonLeafRecord
 
 V: dict[str, Any] = json.loads((Path(__file__).resolve().parents[2] / "data" / "revocation-v2.json").read_text())
 CRED_DEF = V["ids"]["credDefId"]
@@ -881,3 +881,16 @@ async def test_auto_issue_abandons_the_exchange_with_a_problem_report_when_the_c
     ((message, _target),) = responder.messages
     assert isinstance(message, V20CredProblemReport)
     assert message.description["code"] == ProblemReportReason.ISSUANCE_ABANDONED.value
+
+
+async def test_a_record_written_by_a_newer_build_still_loads(env: Env) -> None:
+    record = await issued(env)
+    async with env.profile.session() as session:
+        storage = session.inject(BaseStorage)
+        stored = await storage.get_record(RECORD_TYPE, record.cred_ex_id)
+        await storage.update_record(stored, json.dumps({**json.loads(stored.value), "added_later": 1}), stored.tags)
+        (queued,) = await KanonLeafRecord.query(session, state="queued")
+    rec = await env.record(record.cred_ex_id)
+    assert (rec.state, queued.cred_ex_id) == ("queued", record.cred_ex_id)
+    assert await env.batcher.flush(env.profile, CRED_DEF) == 0
+    assert (await env.record(record.cred_ex_id)).state == "active"
