@@ -256,6 +256,11 @@
  },
  {
   "inputs": [],
+  "name": "ZeroAddress",
+  "type": "error"
+ },
+ {
+  "inputs": [],
   "name": "ZeroRoleHolder",
   "type": "error"
  },
@@ -270,6 +275,108 @@
    }
   ],
   "name": "DidApprovalRequiredSet",
+  "type": "event"
+ },
+ {
+  "anonymous": false,
+  "inputs": [
+   {
+    "indexed": true,
+    "internalType": "bytes16",
+    "name": "orgId",
+    "type": "bytes16"
+   },
+   {
+    "indexed": false,
+    "internalType": "uint64",
+    "name": "version",
+    "type": "uint64"
+   },
+   {
+    "indexed": false,
+    "internalType": "uint64",
+    "name": "previousChange",
+    "type": "uint64"
+   },
+   {
+    "components": [
+     {
+      "components": [
+       {
+        "internalType": "bytes32",
+        "name": "id",
+        "type": "bytes32"
+       },
+       {
+        "internalType": "enum IKanonDidRegistry.VmType",
+        "name": "vmType",
+        "type": "uint8"
+       },
+       {
+        "internalType": "bytes",
+        "name": "publicKey",
+        "type": "bytes"
+       }
+      ],
+      "internalType": "struct IKanonDidRegistry.VerificationMethod[]",
+      "name": "verificationMethods",
+      "type": "tuple[]"
+     },
+     {
+      "internalType": "bytes32[]",
+      "name": "authentication",
+      "type": "bytes32[]"
+     },
+     {
+      "internalType": "bytes32[]",
+      "name": "assertionMethod",
+      "type": "bytes32[]"
+     },
+     {
+      "internalType": "bytes32[]",
+      "name": "keyAgreement",
+      "type": "bytes32[]"
+     },
+     {
+      "internalType": "bytes32[]",
+      "name": "capabilityInvocation",
+      "type": "bytes32[]"
+     },
+     {
+      "internalType": "bytes32[]",
+      "name": "capabilityDelegation",
+      "type": "bytes32[]"
+     },
+     {
+      "components": [
+       {
+        "internalType": "bytes32",
+        "name": "id",
+        "type": "bytes32"
+       },
+       {
+        "internalType": "string",
+        "name": "serviceType",
+        "type": "string"
+       },
+       {
+        "internalType": "string",
+        "name": "endpoint",
+        "type": "string"
+       }
+      ],
+      "internalType": "struct IKanonDidRegistry.Service[]",
+      "name": "services",
+      "type": "tuple[]"
+     }
+    ],
+    "indexed": false,
+    "internalType": "struct IKanonDidRegistry.DidDocument",
+    "name": "doc",
+    "type": "tuple"
+   }
+  ],
+  "name": "DidDocumentSet",
   "type": "event"
  },
  {
@@ -535,6 +642,19 @@
     "internalType": "string",
     "name": "",
     "type": "string"
+   }
+  ],
+  "stateMutability": "view",
+  "type": "function"
+ },
+ {
+  "inputs": [],
+  "name": "dependencies",
+  "outputs": [
+   {
+    "internalType": "address",
+    "name": "orgs",
+    "type": "address"
    }
   ],
   "stateMutability": "view",
@@ -1147,6 +1267,30 @@
    }
   ],
   "stateMutability": "pure",
+  "type": "function"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes16",
+    "name": "orgId",
+    "type": "bytes16"
+   }
+  ],
+  "name": "versionOf",
+  "outputs": [
+   {
+    "internalType": "uint64",
+    "name": "latestVersion",
+    "type": "uint64"
+   },
+   {
+    "internalType": "uint64",
+    "name": "changed",
+    "type": "uint64"
+   }
+  ],
+  "stateMutability": "view",
   "type": "function"
  }
 ]

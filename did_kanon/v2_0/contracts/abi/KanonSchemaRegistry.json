@@ -299,6 +299,11 @@
  },
  {
   "inputs": [],
+  "name": "ZeroAddress",
+  "type": "error"
+ },
+ {
+  "inputs": [],
   "name": "ZeroRoleHolder",
   "type": "error"
  },
@@ -613,6 +618,19 @@
     "internalType": "string",
     "name": "",
     "type": "string"
+   }
+  ],
+  "stateMutability": "view",
+  "type": "function"
+ },
+ {
+  "inputs": [],
+  "name": "dependencies",
+  "outputs": [
+   {
+    "internalType": "address",
+    "name": "orgs",
+    "type": "address"
    }
   ],
   "stateMutability": "view",

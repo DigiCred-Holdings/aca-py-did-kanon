@@ -241,6 +241,114 @@ async def test_f74_accept_admin_signs_with_the_tenant_key(service: KanonService,
     assert resp.status == 400
 
 
+DIGEST = "0x35fe75d4437a06c896a940d52544f46ce8aa2268eef6e1778b4fb5f7827a71b7"
+
+
+async def test_next_admin_routes_and_no_admin_rotation_route() -> None:
+    app = web.Application()
+    await routes.register(app)
+    methods = {(r.method, r.resource.canonical) for r in app.router.routes() if r.resource is not None}
+    assert {("GET", "/did-kanon/v2/org/admin/next"), ("POST", "/did-kanon/v2/org/admin/next")} <= methods
+    assert not any("admin" in path and "rotate" in path for _, path in methods)
+
+
+@pytest.mark.parametrize(
+    "digest",
+    [None, 7, DIGEST[2:], "0x" + "zz" * 32, DIGEST[:-2], DIGEST + "00"],
+    ids=["missing", "int", "no-0x", "not-hex", "short", "long"],
+)
+async def test_commit_next_admin_refuses_a_bad_digest_unsent(
+    service: KanonService, monkeypatch: pytest.MonkeyPatch, digest: Any
+) -> None:
+    async def write(*args: Any) -> Any:
+        raise AssertionError("a bad digest reached the chain")
+
+    monkeypatch.setattr(service.chain, "write", write)
+    resp = await routes.commit_next_admin(FakeRequest(await make_context(service), {"digest": digest}))
+    assert resp.status == 400 and body(resp)["error"] == "writeRejected"
+
+
+async def test_commit_next_admin_signs_with_the_tenant_key_and_answers_the_sent_digest(
+    service: KanonService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent: list[Any] = []
+
+    class _Tx:
+        tx_hash, block_number, block_timestamp = "0x1", 1, 1
+
+    async def commit_next_admin(signer: Any, digest: bytes) -> Any:
+        sent.append((signer.account.address, signer.org_uuid, digest))
+        return _Tx()
+
+    async def next_admin_digest_of(org_uuid: str) -> Optional[str]:
+        raise AssertionError("a read after the commit can fail or lag a commit that was mined")
+
+    monkeypatch.setattr(service.client, "commit_next_admin", commit_next_admin)
+    monkeypatch.setattr(service.client, "next_admin_digest_of", next_admin_digest_of)
+    resp = await routes.commit_next_admin(FakeRequest(await make_context(service), {"digest": DIGEST}))
+    assert sent == [(Account.from_key(KEY).address, SETTINGS["org_id"], bytes.fromhex(DIGEST[2:]))]
+    assert body(resp) == {
+        "org_id": SETTINGS["org_id"],
+        "next_admin_digest": DIGEST,
+        "tx_hash": "0x1",
+        "block_number": 1,
+        "block_timestamp": 1,
+    }
+
+
+async def test_get_next_admin_never_loads_the_private_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    from did_kanon.v2_0.contracts.chain import VdrContracts
+
+    service = KanonService(
+        KanonV2Config.from_settings({k: v for k, v in SETTINGS.items() if k not in ("operator_key", "org_id")})
+    )
+    address = Account.from_key(KEY).address
+    org_registry = "0x" + "0e" * 20
+
+    class Keys:
+        shared = False
+
+        async def get_address(self, tenant_ref: Optional[str]) -> Optional[str]:
+            return address
+
+        async def get_private_key(self, tenant_ref: Optional[str]) -> str:
+            raise AssertionError("GET /org/admin/next read the private key")
+
+    async def org_of(addr: str, vdr: Optional[str] = None) -> Optional[str]:
+        return SETTINGS["org_id"] if addr == address else None
+
+    async def vdr(name: str) -> VdrContracts:
+        return VdrContracts(name, "0x" + "0a" * 20, org_registry, *(["0x" + "0b" * 20] * 4))
+
+    async def next_admin_digest_of(org_uuid: str) -> Optional[str]:
+        return None
+
+    service.keys = Keys()  # type: ignore[assignment]
+    monkeypatch.setattr(service.client, "org_of", org_of)
+    monkeypatch.setattr(service.chain, "vdr", vdr)
+    monkeypatch.setattr(service.client, "next_admin_digest_of", next_admin_digest_of)
+    out = body(await routes.get_next_admin(FakeRequest(await make_context(service))))
+    assert out == {"org_id": SETTINGS["org_id"], "next_admin_digest": None, "chain_id": 31337, "org_registry": org_registry}
+
+
+async def test_handover_routes_surface_pre_rotation_active_as_409(
+    service: KanonService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def refused(*args: Any) -> Any:
+        data = keccak(text="PreRotationActive(bytes16)")[:4] + encode(["bytes16"], [b"\x01" * 16])
+        raise KanonContractError(decode_revert(data))
+
+    monkeypatch.setattr(service.client, "transfer_admin", refused)
+    monkeypatch.setattr(service.client, "accept_admin", refused)
+    context = await make_context(service)
+    for resp in (
+        await routes.transfer_admin(FakeRequest(context, {"new_admin": "0x70997970C51812dc3A010C7d01b50e0d17dc79C8"})),
+        await routes.accept_admin(FakeRequest(context, {"org_id": SETTINGS["org_id"]})),
+    ):
+        assert resp.status == 409
+        assert body(resp)["error"] == "contractRevert" and body(resp)["message"].startswith("PreRotationActive(")
+
+
 async def test_get_org_never_loads_the_private_key(monkeypatch: pytest.MonkeyPatch) -> None:
     service = KanonService(
         KanonV2Config.from_settings({k: v for k, v in SETTINGS.items() if k not in ("operator_key", "org_id")})

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import functools
 import logging
+import re
 from typing import Any, Awaitable, Callable, Optional
 
 from acapy_agent.admin.decorators.auth import tenant_authentication
@@ -35,6 +36,8 @@ PREFIX = "/did-kanon/v2"
 
 Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
 
+_DIGEST_RE = re.compile("0x[0-9a-fA-F]{64}")
+
 
 class RegisterDidSchema(OpenAPISchema):
     seed = fields.Str(required=False, allow_none=True)
@@ -56,6 +59,10 @@ class AcceptMembershipSchema(OpenAPISchema):
 
 class TransferAdminSchema(OpenAPISchema):
     new_admin = fields.Str(required=True)
+
+
+class NextAdminDigestSchema(OpenAPISchema):
+    digest = fields.Str(required=True)
 
 
 class KeySchema(OpenAPISchema):
@@ -129,6 +136,12 @@ def _address(value: Any) -> str:
     if not isinstance(value, str) or not Web3.is_address(value):
         raise KanonWriteRejected(f"not an address: {value!r}")
     return str(Web3.to_checksum_address(value))
+
+
+def _digest(value: Any) -> bytes:
+    if not isinstance(value, str) or _DIGEST_RE.fullmatch(value) is None:
+        raise KanonWriteRejected(f"digest must be 0x and 64 hex digits: {value!r}")
+    return bytes.fromhex(value[2:])
 
 
 def _tx(tx: Any) -> dict[str, Any]:
@@ -312,6 +325,41 @@ async def cancel_admin_transfer(request: web.Request) -> web.Response:
 
 @docs(
     tags=[TAG],
+    summary="Commit the digest of the org's next admin, a cold key this agent never holds (org admin). "
+    "Compare next_admin_digest in the answer with the digest computed offline",
+)
+@request_schema(NextAdminDigestSchema())
+@tenant_authentication
+@kanon_errors
+async def commit_next_admin(request: web.Request) -> web.Response:
+    context: AdminRequestContext = request["context"]
+    service = _service(request)
+    digest = _digest((await _body(request)).get("digest"))
+    signer = await service.signer(context.profile)
+    tx = await service.client.commit_next_admin(signer, digest)
+    return web.json_response({"org_id": signer.org_uuid, "next_admin_digest": "0x" + digest.hex(), **_tx(tx)})
+
+
+@docs(tags=[TAG], summary="The next admin digest of this tenant's org, and the chain id and org registry a digest commits to")
+@tenant_authentication
+@kanon_errors
+async def get_next_admin(request: web.Request) -> web.Response:
+    context: AdminRequestContext = request["context"]
+    service = _service(request)
+    _, org_uuid = await service.identity(context.profile)
+    contracts = await service.chain.vdr(service.config.vdr)
+    return web.json_response(
+        {
+            "org_id": org_uuid,
+            "next_admin_digest": await service.client.next_admin_digest_of(org_uuid),
+            "chain_id": service.config.chain_id,
+            "org_registry": contracts.org_registry,
+        }
+    )
+
+
+@docs(
+    tags=[TAG],
     summary="Run VER-001 and VER-002 (did:kanon authorization and non-revocation) on a received anoncreds presentation",
 )
 @match_info_schema(PresExIdMatchSchema())
@@ -489,6 +537,8 @@ async def register(app: web.Application) -> None:
             web.post(f"{PREFIX}/org/admin", transfer_admin),
             web.post(f"{PREFIX}/org/admin/accept", accept_admin),
             web.delete(f"{PREFIX}/org/admin", cancel_admin_transfer),
+            web.get(f"{PREFIX}/org/admin/next", get_next_admin, allow_head=False),
+            web.post(f"{PREFIX}/org/admin/next", commit_next_admin),
             web.post(PREFIX + "/presentations/{pres_ex_id}/check", check_presentation_route),
             web.post(f"{PREFIX}/revocation/revoke", revoke),
             web.post(f"{PREFIX}/revocation/reissue", reissue),

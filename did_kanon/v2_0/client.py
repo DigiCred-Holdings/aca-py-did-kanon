@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from dataclasses import dataclass
 from typing import Any, Awaitable, Optional, Sequence
 
+from eth_abi.abi import encode as abi_encode
 from eth_account.signers.local import LocalAccount
+from eth_utils.address import is_checksum_address, is_checksum_formatted_address
 from eth_utils.crypto import keccak
 from web3 import AsyncWeb3
 
@@ -40,6 +43,7 @@ from did_kanon.v2_0.identifiers import (
 from did_kanon.v2_0.revocation.encoding import DEPTH, MAX_INSERT, MAX_REVOKE, N_ATTR, REVOC_DEF_TYPE
 
 ZERO_BYTES16 = b"\x00" * 16
+ZERO_BYTES32 = b"\x00" * 32
 
 
 @dataclass(frozen=True)
@@ -76,6 +80,24 @@ def _object(s: str, type_: KanonObjectType) -> ParsedKanonObjectId:
 
 def _did_of(vdr: str, org_id: bytes) -> str:
     return build_org_did(vdr, bytes16_to_uuid(bytes(org_id)))
+
+
+def next_admin_digest(chain_id: int, org_registry: str, org_uuid: str, next_admin: str, salt: bytes) -> bytes:
+    """The commitNextAdmin digest, for offline tooling: the agent never holds the next admin key or its salt."""
+    if len(salt) != 32:
+        raise ValueError(f"salt must be 32 bytes, got {len(salt)}")
+    for address in (org_registry, next_admin):
+        # the SDK's rule (ethers getAddress) for hex addresses, ICAP is refused: all lower or upper case carries no checksum to check
+        if re.fullmatch("(0x)?[0-9a-fA-F]{40}", address) is None:
+            raise ValueError(f"invalid address: {address}")
+        if is_checksum_formatted_address(address) and not is_checksum_address("0x" + address.removeprefix("0x")):
+            raise ValueError(f"bad address checksum: {address}")
+    return keccak(
+        abi_encode(
+            ["uint256", "address", "bytes16", "address", "bytes32"],
+            [chain_id, org_registry, uuid_to_bytes16(org_uuid), next_admin, salt],
+        )
+    )
 
 
 def _checked_value(record: Any, what: str) -> Any:
@@ -132,6 +154,7 @@ class KanonClient:
             raise KanonNotFound(f"DID not found: {did}")
         record = await self._read("KanonDidRegistry", contracts.did_registry, "getDid", org_id)
         did_status, org_status = await self._read("KanonDidRegistry", contracts.did_registry, "stateOf", org_id)
+        version, _ = await self._read("KanonDidRegistry", contracts.did_registry, "versionOf", org_id)
         try:
             document = build_did_document(did, record.doc)
         except (ValueError, KanonIdError) as err:
@@ -141,6 +164,7 @@ class KanonClient:
             "deactivated": did_status_name in ("ARCHIVED", "REVOKED"),
             "created": iso8601(record.createdAt),
             "updated": iso8601(record.updatedAt),
+            **({"versionId": str(version)} if version else {}),
             "kanon": {
                 "vdr": parsed.vdr,
                 "vdrActive": active,
@@ -554,6 +578,19 @@ class KanonClient:
             await self._read("KanonOrgRegistry", contracts.org_registry, "pendingAdminOf", uuid_to_bytes16(org_uuid))
         )
         return None if int(address, 16) == 0 else address
+
+    async def commit_next_admin(self, signer: KanonSigner, digest: bytes) -> TxResult:
+        """The next admin is a cold key outside this agent. An operator signs rotateAdmin with it offline, never here."""
+        if len(digest) != 32:
+            raise KanonWriteRejected("the next admin digest must be 32 bytes")
+        return await self._org_write(signer.account, "commitNextAdmin", uuid_to_bytes16(signer.org_uuid), digest)
+
+    async def next_admin_digest_of(self, org_uuid: str) -> Optional[str]:
+        contracts = await self._chain.vdr(self.config.vdr)
+        digest = bytes(
+            await self._read("KanonOrgRegistry", contracts.org_registry, "nextAdminDigestOf", uuid_to_bytes16(org_uuid))
+        )
+        return None if digest == ZERO_BYTES32 else "0x" + digest.hex()
 
     async def accept_membership(self, account: LocalAccount, org_uuid: str) -> TxResult:
         return await self._org_write(account, "acceptMembership", uuid_to_bytes16(org_uuid))

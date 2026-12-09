@@ -113,6 +113,17 @@
     "type": "bytes16"
    }
   ],
+  "name": "GovernanceOrgNoPreRotation",
+  "type": "error"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes16",
+    "name": "orgId",
+    "type": "bytes16"
+   }
+  ],
   "name": "GovernanceOrgNotClosable",
   "type": "error"
  },
@@ -220,6 +231,33 @@
     "type": "bytes16"
    }
   ],
+  "name": "NextAdminAlreadyCommitted",
+  "type": "error"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes16",
+    "name": "orgId",
+    "type": "bytes16"
+   },
+   {
+    "internalType": "address",
+    "name": "caller",
+    "type": "address"
+   }
+  ],
+  "name": "NextAdminMismatch",
+  "type": "error"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes16",
+    "name": "orgId",
+    "type": "bytes16"
+   }
+  ],
   "name": "NoPendingAdmin",
   "type": "error"
  },
@@ -305,6 +343,17 @@
   "type": "error"
  },
  {
+  "inputs": [
+   {
+    "internalType": "bytes16",
+    "name": "orgId",
+    "type": "bytes16"
+   }
+  ],
+  "name": "PreRotationActive",
+  "type": "error"
+ },
+ {
   "inputs": [],
   "name": "SameAdmin",
   "type": "error"
@@ -332,6 +381,11 @@
  },
  {
   "inputs": [],
+  "name": "ZeroDigest",
+  "type": "error"
+ },
+ {
+  "inputs": [],
   "name": "ZeroMember",
   "type": "error"
  },
@@ -339,6 +393,37 @@
   "inputs": [],
   "name": "ZeroRoleHolder",
   "type": "error"
+ },
+ {
+  "anonymous": false,
+  "inputs": [
+   {
+    "indexed": true,
+    "internalType": "bytes16",
+    "name": "orgId",
+    "type": "bytes16"
+   },
+   {
+    "indexed": true,
+    "internalType": "address",
+    "name": "oldAdmin",
+    "type": "address"
+   },
+   {
+    "indexed": true,
+    "internalType": "address",
+    "name": "newAdmin",
+    "type": "address"
+   },
+   {
+    "indexed": false,
+    "internalType": "bytes32",
+    "name": "newNextDigest",
+    "type": "bytes32"
+   }
+  ],
+  "name": "AdminRotated",
+  "type": "event"
  },
  {
   "anonymous": false,
@@ -471,6 +556,38 @@
    }
   ],
   "name": "MemberRemoved",
+  "type": "event"
+ },
+ {
+  "anonymous": false,
+  "inputs": [
+   {
+    "indexed": true,
+    "internalType": "bytes16",
+    "name": "orgId",
+    "type": "bytes16"
+   }
+  ],
+  "name": "NextAdminCleared",
+  "type": "event"
+ },
+ {
+  "anonymous": false,
+  "inputs": [
+   {
+    "indexed": true,
+    "internalType": "bytes16",
+    "name": "orgId",
+    "type": "bytes16"
+   },
+   {
+    "indexed": false,
+    "internalType": "bytes32",
+    "name": "digest",
+    "type": "bytes32"
+   }
+  ],
+  "name": "NextAdminCommitted",
   "type": "event"
  },
  {
@@ -929,6 +1046,24 @@
     "internalType": "bytes16",
     "name": "orgId",
     "type": "bytes16"
+   },
+   {
+    "internalType": "bytes32",
+    "name": "digest",
+    "type": "bytes32"
+   }
+  ],
+  "name": "commitNextAdmin",
+  "outputs": [],
+  "stateMutability": "nonpayable",
+  "type": "function"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes16",
+    "name": "orgId",
+    "type": "bytes16"
    }
   ],
   "name": "exists",
@@ -1216,6 +1351,25 @@
  {
   "inputs": [
    {
+    "internalType": "bytes16",
+    "name": "orgId",
+    "type": "bytes16"
+   }
+  ],
+  "name": "nextAdminDigestOf",
+  "outputs": [
+   {
+    "internalType": "bytes32",
+    "name": "",
+    "type": "bytes32"
+   }
+  ],
+  "stateMutability": "view",
+  "type": "function"
+ },
+ {
+  "inputs": [
+   {
     "internalType": "address",
     "name": "account",
     "type": "address"
@@ -1402,6 +1556,29 @@
    }
   ],
   "name": "revokeRole",
+  "outputs": [],
+  "stateMutability": "nonpayable",
+  "type": "function"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes16",
+    "name": "orgId",
+    "type": "bytes16"
+   },
+   {
+    "internalType": "bytes32",
+    "name": "salt",
+    "type": "bytes32"
+   },
+   {
+    "internalType": "bytes32",
+    "name": "newNextDigest",
+    "type": "bytes32"
+   }
+  ],
+  "name": "rotateAdmin",
   "outputs": [],
   "stateMutability": "nonpayable",
   "type": "function"

@@ -309,6 +309,11 @@
  },
  {
   "inputs": [],
+  "name": "ZeroAddress",
+  "type": "error"
+ },
+ {
+  "inputs": [],
   "name": "ZeroRoleHolder",
   "type": "error"
  },
@@ -695,6 +700,29 @@
     "internalType": "bytes16",
     "name": "",
     "type": "bytes16"
+   }
+  ],
+  "stateMutability": "view",
+  "type": "function"
+ },
+ {
+  "inputs": [],
+  "name": "dependencies",
+  "outputs": [
+   {
+    "internalType": "address",
+    "name": "orgs",
+    "type": "address"
+   },
+   {
+    "internalType": "address",
+    "name": "schemas",
+    "type": "address"
+   },
+   {
+    "internalType": "address",
+    "name": "dids",
+    "type": "address"
    }
   ],
   "stateMutability": "view",

@@ -920,6 +920,34 @@
   "type": "function"
  },
  {
+  "inputs": [],
+  "name": "dependencies",
+  "outputs": [
+   {
+    "internalType": "address",
+    "name": "orgs",
+    "type": "address"
+   },
+   {
+    "internalType": "address",
+    "name": "dids",
+    "type": "address"
+   },
+   {
+    "internalType": "address",
+    "name": "credDefs",
+    "type": "address"
+   },
+   {
+    "internalType": "address",
+    "name": "hasher",
+    "type": "address"
+   }
+  ],
+  "stateMutability": "view",
+  "type": "function"
+ },
+ {
   "inputs": [
    {
     "internalType": "bytes32",

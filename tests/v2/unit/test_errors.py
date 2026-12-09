@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import pytest
 from eth_abi import encode
 from eth_utils import keccak
 
@@ -33,6 +34,21 @@ def test_decodes_governance_org_not_closable() -> None:
     assert revert is not None and revert.name == "GovernanceOrgNotClosable" and revert.args == (ORG,)
     for contract in ("KanonOrgRegistry", "KanonDidRegistry"):
         assert any(e.get("name") == "GovernanceOrgNotClosable" for e in load_abi(contract))
+
+
+@pytest.mark.parametrize(
+    "signature,selector,status",
+    [
+        ("PreRotationActive(bytes16)", "9c49f8d5", 409),
+        ("NextAdminAlreadyCommitted(bytes16)", "2a1f294a", 409),
+        ("GovernanceOrgNoPreRotation(bytes16)", "6e9bf226", 403),
+    ],
+)
+def test_pre_rotation_errors_decode_and_map(signature: str, selector: str, status: int) -> None:
+    assert keccak(text=signature)[:4].hex() == selector
+    err = KanonContractError(decode_revert(bytes.fromhex(selector) + encode(["bytes16"], [ORG])))
+    assert err.revert is not None and err.revert.args == (ORG,)
+    assert err.error_name == signature.split("(")[0] and http_status_for(err) == status
 
 
 def test_decodes_enum_args() -> None:

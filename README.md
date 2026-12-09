@@ -90,6 +90,8 @@ All under `/did-kanon/v2`, tenant authenticated.
 | `POST /org/accept`, `POST /org/leave` | accept an invite, leave the org |
 | `POST /org/admin`, `DELETE /org/admin` | offer the admin role to another account, or withdraw the offer (org admin) |
 | `POST /org/admin/accept` | `{org_id}`, take the admin role offered to this tenant's key |
+| `GET /org/admin/next` | `{org_id, next_admin_digest, chain_id, org_registry}`: the committed next admin digest (`null` when none), and the chain id and org registry a digest commits to |
+| `POST /org/admin/next` | `{digest}`, commit the digest of the org's next admin (org admin, never the governance org). While a digest is set, `POST /org/admin` and `POST /org/admin/accept` fail with 409 `PreRotationActive`. See Admin pre-rotation below |
 | `POST /presentations/{pres_ex_id}/check` | diagnostic: VER-001 and VER-002 on a received `anoncreds` presentation. `ok` is true only when ACA-Py verified the proof and both checks pass. Details are under `ver001` and `ver002` |
 | `POST /revocation/revoke` | `{cred_ex_ids}` or `{cred_def_id, indices}`, works in any org, DID or cred def status and while paused |
 | `POST /revocation/reissue` | `{cred_ex_id}`, revokes the old credential before the new offer goes out |
@@ -97,6 +99,13 @@ All under `/did-kanon/v2`, tenant authenticated.
 | `GET /revocation/{cred_ex_id}` | `{index, leaf, state, txs, error, error_kind, onChainLeafIsZero}` |
 | `GET /revocation/registry/{id}` | `registryOf` for a `CLAIM_DEF` id, or the `KANON_NONREV_V2` registry for a `REV_REG_DEF` id |
 | `POST /proof-request/prepare` | `{proof_request}`, adds the `kanon_nonrev` referent VER-002 needs |
+
+## Admin pre-rotation
+
+- The next admin is a cold key this agent never holds, a different one for every org. An operator signs `rotateAdmin` with it offline (`contracts/docs/v2/CLIENT-SPEC.md` Admin pre-rotation).
+- Compute the digest offline, commit it with `POST /org/admin/next`, and compare it with `next_admin_digest` in the answer. `did_kanon.v2_0.client.next_admin_digest` needs this plugin installed with ACA-Py. On a machine without them, the SDK's `nextAdminDigest` (`@ajna-inc/kanon-sdk/v2`) gives the same digest.
+- A 502 that names a tx hash means the commit may still land, so check `GET /org/admin/next` before making a new cold key or salt.
+- After a rotation the cold key is the admin and this agent's key is out of the org, so its writes fail. The cold key signs `addMember` for an agent key offline, then the agent calls `POST /org/accept`. If the old key may be exposed, use a new one (for a per tenant key, `POST /key` with `replace: true`).
 
 ## KNR-2 revocation
 
@@ -143,7 +152,7 @@ KANON_V2_RPC=http://127.0.0.1:8622 KANON_V2_DEPLOYMENT=<contracts>/deployments/v
 
 The contracts repo's `localhost` network points at port 8545. For another port, add `url: process.env.KANON_LOCAL_RPC` to that entry in a local copy of `hardhat.config.ts`, since the governance helper passes the RPC that way. Orgs, governed schemas, grants and status changes are set up through VDR governance proposals by `tests/v2/integration/hardhat/kanon_gov.ts`, which reuses `proposeAndExecute` from the contracts `scripts/v2/lib.ts`.
 
-`scripts/copy_abis.py <contracts>` refreshes the ABI files from compiled contracts. `tests/v2/data/identifiers.json` and `tests/v2/data/revocation-v2.json` are copies of the sdk vectors. The chain tests reuse the vector org and cred def ids, so start each run from a fresh node. `test_revocation.py` verifies the vectors' dev Groth16 proof against the deployed `KanonNrVerifierV2`, so the vector copy must come from the same circuit build as the contracts.
+`scripts/copy_abis.py <contracts>` refreshes the ABI files from compiled contracts. `tests/v2/data/identifiers.json` and `tests/v2/data/revocation-v2.json` are copies of the sdk vectors, and `tests/v2/data/pre-rotation-v2.json` of the contracts `test/v2/vectors/pre-rotation-v2.json`. The chain tests reuse the vector org and cred def ids, so start each run from a fresh node. `test_revocation.py` verifies the vectors' dev Groth16 proof against the deployed `KanonNrVerifierV2`, so the vector copy must come from the same circuit build as the contracts.
 
 The v1 tests under `tests/unit` need the `zk` extra and are not in the default test path.
 

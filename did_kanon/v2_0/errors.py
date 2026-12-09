@@ -147,6 +147,9 @@ _STATUS_FOR_REVERT: dict[str, int] = {
     "AccountInAnotherOrg": 409,
     "NotPendingAdmin": 403,
     "NoPendingAdmin": 404,
+    "PreRotationActive": 409,
+    "NextAdminAlreadyCommitted": 409,
+    "GovernanceOrgNoPreRotation": 403,
 }
 
 
