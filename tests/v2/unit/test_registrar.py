@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import asyncio
+import base64
+import json
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Any, Optional
 
 import pytest
@@ -13,9 +17,13 @@ from acapy_agent.wallet.key_type import ED25519, KeyTypes
 from did_kanon.v2_0.client import Resolved
 from did_kanon.v2_0.contracts.chain import TxResult
 from did_kanon.v2_0.did.did_method import KANON
+from did_kanon.v2_0.did.pq_key import KanonPqKeyRecord, seed_multibase
 from did_kanon.v2_0.did.registrar import NEXT_VERKEY, KanonOrgDidRegistrar, _ed25519_verkeys, initial_document
-from did_kanon.v2_0.converters import build_did_document
+from did_kanon.v2_0.did.resolver import KanonDIDResolver
+from did_kanon.v2_0.converters import RELATIONSHIPS, build_did_document, did_document_to_struct
 from did_kanon.v2_0.errors import KanonContractError, KanonNotFound, KanonTxUnconfirmed, KanonWriteRejected
+from did_kanon.v2_0.identifiers import fragment_to_bytes32
+from tests.v2.pq import requires_mldsa
 
 VDR = "wyedu"
 ORG = "17c4485e-033f-42db-8a1d-2c8934f1b07d"
@@ -35,12 +43,14 @@ class _Signer:
 class _Client:
     def __init__(self) -> None:
         self.document: Optional[dict[str, Any]] = None
+        self.raw: Any = None
         self.writes: list[str] = []
         self.updates: list[Any] = []
         self.fail_update: Optional[Exception] = None
 
     def put(self, verkey: str) -> None:
         self.document = {"id": DID, **initial_document(verkey, None)}
+        self.raw = did_document_to_struct(DID, self.document)
 
     async def resolve_did(self, did: str) -> Resolved:
         if self.document is None and not self.writes:
@@ -51,39 +61,45 @@ class _Client:
         if self.document is not None:
             raise KanonContractError(None, "DidExists")
         self.writes.append(DID)
+        self.raw, self.document = document, _from_struct(document)
         return TxResult("0xabc", 7, 1)
+
+    async def get_did_record(self, did: str) -> Any:
+        return SimpleNamespace(doc=_chain_doc(self.raw))
 
     async def update_did(self, signer: Any, struct: Any) -> TxResult:
         if self.fail_update is not None:
             err, self.fail_update = self.fail_update, None
             if not isinstance(err, KanonTxUnconfirmed):
                 raise err
-            self.document = _from_struct(struct)
+            self.raw, self.document = struct, _from_struct(struct)
             raise err
         self.updates.append(struct)
-        self.document = _from_struct(struct)
+        self.raw, self.document = struct, _from_struct(struct)
         return TxResult("0xdef", 8, 2)
 
 
-def _from_struct(struct: Any) -> dict[str, Any]:
+def _chain_doc(struct: Any) -> SimpleNamespace:
     vms, auth, assertion, agreement, invocation, delegation, services = struct
-    return build_did_document(
-        DID,
-        {
-            "verificationMethods": [{"id": i, "vmType": t, "publicKey": k} for i, t, k in vms],
-            "authentication": auth,
-            "assertionMethod": assertion,
-            "keyAgreement": agreement,
-            "capabilityInvocation": invocation,
-            "capabilityDelegation": delegation,
-            "services": [{"id": i, "serviceType": t, "endpoint": e} for i, t, e in services],
-        },
+    return SimpleNamespace(
+        verificationMethods=[SimpleNamespace(id=i, vmType=t, publicKey=k) for i, t, k in vms],
+        authentication=auth,
+        assertionMethod=assertion,
+        keyAgreement=agreement,
+        capabilityInvocation=invocation,
+        capabilityDelegation=delegation,
+        services=[SimpleNamespace(id=i, serviceType=t, endpoint=e) for i, t, e in services],
     )
 
 
+def _from_struct(struct: Any) -> dict[str, Any]:
+    return build_did_document(DID, _chain_doc(struct))
+
+
 class _Service:
-    def __init__(self) -> None:
+    def __init__(self, pq_key: bool = False) -> None:
         self.client = _Client()
+        self.config = SimpleNamespace(pq_key=pq_key)
 
     async def signer(self, profile: Profile) -> _Signer:
         return _Signer()
@@ -231,3 +247,261 @@ async def test_put_did_cannot_swap_key_1_to_a_key_the_wallet_did_does_not_use(pr
     services = [{"id": "#didcomm", "type": "DIDCommMessaging", "serviceEndpoint": "https://agent.example"}]
     await registrar.update(profile, document=initial_document(old, services))
     assert len(service.client.updates) == 1
+
+
+async def test_put_did_refuses_key_pq_in_a_relationship(profile: Profile) -> None:
+    service, verkey = await _registered(profile)
+    registrar = KanonOrgDidRegistrar(service)  # type: ignore[arg-type]
+    document = initial_document(verkey, None, "ukCpq")
+    for relationship, refs in (("assertionMethod", ["#key-1", f"{DID}#key-pq"]), ("capabilityInvocation", ["#key-pq"])):
+        with pytest.raises(KanonWriteRejected, match=f"take it out of {relationship}$"):
+            await registrar.update(profile, document={**document, relationship: refs})
+    assert service.client.updates == []
+    await registrar.update(profile, document=document)
+    assert len(service.client.updates) == 1
+
+
+def _pq_vm(document: dict[str, Any]) -> dict[str, Any]:
+    (vm,) = [vm for vm in document["verificationMethod"] if vm["id"] == f"{DID}#key-pq"]
+    return vm
+
+
+def _referenced(document: dict[str, Any]) -> list[str]:
+    return [ref for _chain_key, w3c_key in RELATIONSHIPS for ref in document.get(w3c_key, [])]
+
+
+def _mldsa44_public_key(document: dict[str, Any]) -> bytes:
+    value = _pq_vm(document)["publicKeyMultibase"]
+    assert value.startswith("u")
+    raw = base64.urlsafe_b64decode(value[1:] + "=" * (-len(value[1:]) % 4))
+    assert raw[:2] == b"\x90\x24"
+    return raw[2:]
+
+
+async def _stored(profile: Profile) -> KanonPqKeyRecord:
+    async with profile.session() as session:
+        record = await KanonPqKeyRecord.retrieve(session, DID)
+    assert record is not None
+    return record
+
+
+@requires_mldsa
+async def test_register_publishes_key_pq_in_verification_method_only(profile: Profile) -> None:
+    result = await KanonOrgDidRegistrar(_Service(pq_key=True)).register(profile)  # type: ignore[arg-type]
+    doc = result.did_document
+    assert [vm["id"] for vm in doc["verificationMethod"]] == [f"{DID}#key-1", f"{DID}#key-pq"]
+    assert _pq_vm(doc)["type"] == "Multikey" and _pq_vm(doc)["controller"] == DID
+    assert doc["authentication"] == doc["assertionMethod"] == [f"{DID}#key-1"]
+    assert _referenced(doc) == [f"{DID}#key-1", f"{DID}#key-1"]
+    assert "https://w3id.org/security/multikey/v1" in doc["@context"]
+
+
+@requires_mldsa
+async def test_the_stored_pq_seed_signs_for_the_key_in_the_resolved_document(profile: Profile) -> None:
+    from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA44PrivateKey, MLDSA44PublicKey
+
+    service = _Service(pq_key=True)
+    result = await KanonOrgDidRegistrar(service).register(profile)  # type: ignore[arg-type]
+    resolved = await KanonDIDResolver(service).resolve(profile, DID)  # type: ignore[arg-type]
+    assert f"{DID}#key-pq" not in _referenced(resolved)
+    record = await _stored(profile)
+    assert record.seed is not None and record.next_seed is None
+    message = b"did:kanon key-pq round trip"
+    signature = MLDSA44PrivateKey.from_seed_bytes(bytes.fromhex(record.seed)).sign(message)
+    MLDSA44PublicKey.from_public_bytes(_mldsa44_public_key(resolved)).verify(signature, message)
+    assert record.seed not in json.dumps(result.serialize()) and record.seed not in json.dumps(resolved)
+    assert record.seed not in repr(record)
+
+
+async def test_pq_key_off_registers_key_1_only_and_stores_no_seed(profile: Profile) -> None:
+    result = await KanonOrgDidRegistrar(_Service(pq_key=False)).register(profile)  # type: ignore[arg-type]
+    assert [vm["id"] for vm in result.did_document["verificationMethod"]] == [f"{DID}#key-1"]
+    assert result.did_document["assertionMethod"] == [f"{DID}#key-1"]
+    async with profile.session() as session:
+        assert await KanonPqKeyRecord.retrieve(session, DID) is None
+
+
+@requires_mldsa
+async def test_register_retry_after_a_refused_write_reuses_the_pq_seed(
+    profile: Profile, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = _Service(pq_key=True)
+    sent: list[Any] = []
+    write = service.client.register_did
+
+    async def refuse_once(signer: Any, document: Any) -> TxResult:
+        sent.append(document)
+        if len(sent) == 1:
+            raise KanonContractError(None, "MissingCapability")
+        return await write(signer, document)
+
+    monkeypatch.setattr(service.client, "register_did", refuse_once)
+    with pytest.raises(KanonContractError):
+        await KanonOrgDidRegistrar(service).register(profile)  # type: ignore[arg-type]
+    await KanonOrgDidRegistrar(service).register(profile)  # type: ignore[arg-type]
+    pq = [[vm for vm in vms if vm[0] == fragment_to_bytes32("key-pq")] for vms, *_rest in sent]
+    assert len(pq[0]) == 1 and pq[0] == pq[1]
+
+
+@requires_mldsa
+async def test_set_pq_key_adds_key_pq_whatever_the_setting(profile: Profile) -> None:
+    registrar = KanonOrgDidRegistrar(_Service(pq_key=False))  # type: ignore[arg-type]
+    created = await registrar.register(profile)
+    result = await registrar.set_pq_key(profile)
+    doc = result.did_document
+    assert result.tx_hash == "0xdef" and doc["authentication"] == doc["assertionMethod"] == [f"{DID}#key-1"]
+    assert f"{DID}#key-pq" not in _referenced(doc)
+    assert doc["verificationMethod"][0] == created.did_document["verificationMethod"][0]
+    record = await _stored(profile)
+    assert record.next_seed is None and seed_multibase(str(record.seed)) == _pq_vm(doc)["publicKeyMultibase"]
+
+
+@requires_mldsa
+async def test_set_pq_key_replaces_the_key_and_the_stored_seed(profile: Profile) -> None:
+    registrar = KanonOrgDidRegistrar(_Service(pq_key=True))  # type: ignore[arg-type]
+    created = await registrar.register(profile)
+    old = (await _stored(profile)).seed
+    result = await registrar.set_pq_key(profile)
+    record = await _stored(profile)
+    assert record.seed != old and record.next_seed is None
+    assert _pq_vm(result.did_document)["publicKeyMultibase"] == seed_multibase(str(record.seed))
+    assert _pq_vm(result.did_document) != _pq_vm(created.did_document)
+    assert [vm["id"] for vm in result.did_document["verificationMethod"]] == [f"{DID}#key-1", f"{DID}#key-pq"]
+    assert result.did_document["assertionMethod"] == [f"{DID}#key-1"]
+    assert f"{DID}#key-pq" not in _referenced(result.did_document)
+
+
+@requires_mldsa
+async def test_set_pq_key_takes_key_pq_out_of_every_relationship(profile: Profile) -> None:
+    service = _Service(pq_key=True)
+    registrar = KanonOrgDidRegistrar(service)  # type: ignore[arg-type]
+    created = await registrar.register(profile)
+    document = {k: v for k, v in created.did_document.items() if k not in ("@context", "id", "controller")}
+    listed = {**document, "assertionMethod": [f"{DID}#key-1", f"{DID}#key-pq"], "capabilityInvocation": [f"{DID}#key-pq"]}
+    service.client.raw = did_document_to_struct(DID, listed)
+    service.client.document = _from_struct(service.client.raw)
+    result = await registrar.set_pq_key(profile)
+    assert f"{DID}#key-pq" not in _referenced(result.did_document)
+    assert result.did_document["assertionMethod"] == [f"{DID}#key-1"] and "capabilityInvocation" not in result.did_document
+
+
+@requires_mldsa
+async def test_set_pq_key_after_a_lost_receipt_finishes_without_a_second_write(profile: Profile) -> None:
+    service = _Service(pq_key=True)
+    registrar = KanonOrgDidRegistrar(service)  # type: ignore[arg-type]
+    await registrar.register(profile)
+    service.client.fail_update = KanonTxUnconfirmed("not mined in time", "0x" + "ee" * 32)
+    with pytest.raises(KanonTxUnconfirmed):
+        await registrar.set_pq_key(profile)
+    pending = (await _stored(profile)).next_seed
+    assert pending is not None
+    result = await registrar.set_pq_key(profile)
+    assert result.tx_hash is None and service.client.updates == []
+    record = await _stored(profile)
+    assert (record.seed, record.next_seed) == (pending, None)
+    assert _pq_vm(result.did_document)["publicKeyMultibase"] == seed_multibase(pending)
+
+
+@requires_mldsa
+async def test_set_pq_key_after_a_refused_write_reuses_the_new_seed(profile: Profile) -> None:
+    service = _Service(pq_key=True)
+    registrar = KanonOrgDidRegistrar(service)  # type: ignore[arg-type]
+    await registrar.register(profile)
+    current = (await _stored(profile)).seed
+    service.client.fail_update = KanonContractError(None, "DidNotActive")
+    with pytest.raises(KanonContractError):
+        await registrar.set_pq_key(profile)
+    record = await _stored(profile)
+    pending = record.next_seed
+    assert record.seed == current and pending is not None
+    await registrar.set_pq_key(profile)
+    record = await _stored(profile)
+    assert (record.seed, record.next_seed) == (pending, None) and len(service.client.updates) == 1
+
+
+@requires_mldsa
+async def test_rotate_key_and_did_puts_keep_key_pq(profile: Profile) -> None:
+    service = _Service(pq_key=True)
+    registrar = KanonOrgDidRegistrar(service)  # type: ignore[arg-type]
+    created = await registrar.register(profile)
+    pq = _pq_vm(created.did_document)
+    rotated = await registrar.rotate_key(profile)
+    assert rotated.verkey is not None and _pq_vm(rotated.did_document) == pq
+    assert rotated.did_document["assertionMethod"] == [f"{DID}#key-1"]
+    services = [{"id": "#didcomm", "type": "DIDCommMessaging", "serviceEndpoint": "https://agent.example"}]
+    services_only = await registrar.update(profile, services=services)
+    assert _pq_vm(services_only.did_document) == pq and f"{DID}#key-pq" not in _referenced(services_only.did_document)
+    document = {k: v for k, v in rotated.did_document.items() if k not in ("@context", "id", "controller")}
+    updated = await registrar.update(profile, document={**document, "service": services})
+    assert _pq_vm(updated.did_document) == pq and updated.did_document["service"][0]["id"] == f"{DID}#didcomm"
+
+
+@requires_mldsa
+async def test_pq_seeds_are_wallet_keys_never_storage_records(profile: Profile) -> None:
+    service = _Service(pq_key=True)
+    registrar = KanonOrgDidRegistrar(service)  # type: ignore[arg-type]
+    await registrar.register(profile)
+    service.client.fail_update = KanonContractError(None, "DidNotActive")
+    with pytest.raises(KanonContractError):
+        await registrar.set_pq_key(profile)
+    record = await _stored(profile)
+    assert record.seed is not None and record.next_seed is not None
+    async with profile.session() as session:
+        entries = await session.handle.fetch_all()
+        stored = b"".join(
+            entries[i].name.encode() + bytes(entries[i].value) + json.dumps(entries[i].tags).encode() for i in range(len(entries))
+        )
+    for seed in (record.seed, record.next_seed):
+        assert seed.encode() not in stored and bytes.fromhex(seed) not in stored
+
+
+async def test_set_pq_key_needs_the_wallet_that_holds_the_did(profile: Profile) -> None:
+    service = _Service(pq_key=False)
+    await KanonOrgDidRegistrar(service).register(profile)  # type: ignore[arg-type]
+    other = await _profile()
+    with pytest.raises(KanonWriteRejected, match="not in this wallet"):
+        await KanonOrgDidRegistrar(service).set_pq_key(other)  # type: ignore[arg-type]
+    service.client.put(await _new_key(other))
+    with pytest.raises(KanonWriteRejected, match="#key-1 on chain is not the key this wallet holds"):
+        await KanonOrgDidRegistrar(service).set_pq_key(profile)  # type: ignore[arg-type]
+    assert service.client.updates == []
+    for wallet in (profile, other):
+        async with wallet.session() as session:
+            assert await KanonPqKeyRecord.retrieve(session, DID) is None
+
+
+@requires_mldsa
+async def test_concurrent_set_pq_key_calls_leave_the_stored_seed_on_the_chain_key(
+    profile: Profile, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = _Service(pq_key=True)
+    registrar = KanonOrgDidRegistrar(service)  # type: ignore[arg-type]
+    await registrar.register(profile)
+    write = service.client.update_did
+
+    async def first_receipt_arrives_last(signer: Any, struct: Any) -> TxResult:
+        result = await write(signer, struct)
+        if len(service.client.updates) == 1:
+            await asyncio.sleep(0.05)
+        return result
+
+    monkeypatch.setattr(service.client, "update_did", first_receipt_arrives_last)
+    await asyncio.gather(registrar.set_pq_key(profile), registrar.set_pq_key(profile))
+    record = await _stored(profile)
+    assert len(service.client.updates) == 2 and record.next_seed is None
+    assert seed_multibase(str(record.seed)) == _pq_vm(service.client.document)["publicKeyMultibase"]
+
+
+@requires_mldsa
+async def test_set_pq_key_keeps_the_bytes_of_every_other_entry(profile: Profile) -> None:
+    service = _Service(pq_key=False)
+    registrar = KanonOrgDidRegistrar(service)  # type: ignore[arg-type]
+    await registrar.register(profile)
+    vms, auth, assertion, *rest, services = service.client.raw
+    jwk = json.dumps({"kty": "OKP", "crv": "Ed25519", "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"}, indent=2).encode()
+    vms = [*vms, (fragment_to_bytes32("jwk-1"), 3, jwk)]
+    service.client.raw = (vms, auth, assertion, *rest, services)
+    service.client.document = _from_struct(service.client.raw)
+    await registrar.set_pq_key(profile)
+    pq_vm = (fragment_to_bytes32("key-pq"), 4, seed_multibase(str((await _stored(profile)).seed)).encode())
+    assert service.client.updates == [([*vms, pq_vm], auth, assertion, *rest, services)]

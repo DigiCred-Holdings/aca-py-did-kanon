@@ -49,6 +49,10 @@ class KanonWriteRejected(KanonError):
     code = "writeRejected"
 
 
+class KanonPqUnavailable(KanonError):
+    code = "pqUnavailable"
+
+
 @dataclass(frozen=True)
 class ContractRevert:
     name: str
@@ -162,4 +166,6 @@ def http_status_for(err: KanonError) -> int:
         return 404
     if isinstance(err, KanonWriteRejected):
         return 400
+    if isinstance(err, KanonPqUnavailable):
+        return 501
     return 502

@@ -13,6 +13,7 @@ from did_kanon.v2_0.anoncreds.verifier import install_verifier_hook
 from did_kanon.v2_0.client import KanonClient
 from did_kanon.v2_0.config import KanonConfigError, KanonV2Config
 from did_kanon.v2_0.did.did_method import KANON
+from did_kanon.v2_0.did.pq_key import PQ_UNAVAILABLE, mldsa_available
 from did_kanon.v2_0.did.resolver import KanonDIDResolver
 from did_kanon.v2_0.revocation.listener import KanonRevocationListener, install_issuer_hooks
 from did_kanon.v2_0.service import KanonService
@@ -47,10 +48,16 @@ def _refuse_shared_key_on_multitenant(settings: Any, config: KanonV2Config) -> N
         )
 
 
+def _refuse_pq_key_without_mldsa(config: KanonV2Config) -> None:
+    if config.pq_key and not mldsa_available():
+        raise KanonConfigError(f"pq_key is on, but {PQ_UNAVAILABLE}")
+
+
 async def setup(context: InjectionContext) -> None:
     try:
         config = load_config(context.settings)
         _refuse_shared_key_on_multitenant(context.settings, config)
+        _refuse_pq_key_without_mldsa(config)
     except KanonConfigError:
         LOGGER.exception("did:kanon v2: invalid configuration, refusing to start")
         raise

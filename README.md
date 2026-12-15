@@ -26,9 +26,10 @@ The plugin entry point (`did_kanon`) loads `did_kanon.v2_0` only. `did_kanon.v1_
 pip install "did_kanon @ file:///path/to/aca-py-did-kanon"
 pip install "did_kanon[aws]"     # per tenant keys in AWS Secrets Manager
 pip install "did_kanon[azure]"   # per tenant keys in Azure Key Vault
+pip install "did_kanon[pq]"      # ML-DSA-44 #key-pq, see "key-pq" below
 ```
 
-The base install needs only `web3`, `eth-account` and `base58` next to ACA-Py 1.6. The `zk` extra pulls the Groth16 and Poseidon packages that only the retired v1 package used.
+The base install needs only `web3`, `eth-account` and `base58` next to ACA-Py 1.6. The `pq` extra adds `cryptography` 48 or later, the first release whose wheels ship ML-DSA. The `zk` extra pulls the Groth16 and Poseidon packages that only the retired v1 package used.
 
 ## Configure
 
@@ -52,12 +53,13 @@ did_kanon:
   # vault_url: https://<vault>.vault.azure.net   # azure only
   ver001: reject              # "warn" is for tests only, it also relaxes VER-002
   batch_interval_s: 5         # KNR-2 leaf insert batching
+  # pq_key: true              # new DIDs also get the ML-DSA-44 #key-pq, see "key-pq" below
   # allow_insecure_rpc: true  # plain http to a non loopback host, private networks only (http://besu:8545)
   # rpc_write_urls: ["https://rpc-write.example"]   # write host, see below
   # rpc_write_token: "${KANON_RPC_WRITE_TOKEN}"
 ```
 
-The same settings can come from `KANON_CHAIN_ID`, `KANON_RPC_URLS` (comma separated), `KANON_RESOLVER_REGISTRY`, `KANON_VDR`, `KANON_OPERATOR_KEY`, `KANON_ORG_ID`, `KANON_KEY_BACKEND`, `KANON_KEY_PREFIX`, `KANON_KEY_AWS_REGION`, `KANON_KEY_AWS_ENDPOINT`, `KANON_KEY_VAULT_URL`, `KANON_VER001`, `KANON_BATCH_INTERVAL_S`, `KANON_RPC_TIMEOUT_SECONDS`, `KANON_ALLOW_INSECURE_RPC`, `KANON_RPC_WRITE_URLS` (comma separated) and `KANON_RPC_WRITE_TOKEN`.
+The same settings can come from `KANON_CHAIN_ID`, `KANON_RPC_URLS` (comma separated), `KANON_RESOLVER_REGISTRY`, `KANON_VDR`, `KANON_OPERATOR_KEY`, `KANON_ORG_ID`, `KANON_KEY_BACKEND`, `KANON_KEY_PREFIX`, `KANON_KEY_AWS_REGION`, `KANON_KEY_AWS_ENDPOINT`, `KANON_KEY_VAULT_URL`, `KANON_VER001`, `KANON_BATCH_INTERVAL_S`, `KANON_RPC_TIMEOUT_SECONDS`, `KANON_ALLOW_INSECURE_RPC`, `KANON_RPC_WRITE_URLS` (comma separated), `KANON_RPC_WRITE_TOKEN` and `KANON_PQ_KEY`.
 
 - `rpc_urls` must be `https`, or `http` to a loopback host. A compose network that reaches Besu over plain `http://besu:8545` needs `allow_insecure_rpc: true`, and the plugin logs a warning at startup. Every read trusts the RPC answer, so a plain http hop off a private network lets anyone on the path change it.
 - A Kanon network built from `kanon-vdr-besu-genesis` serves reads on a public gateway that refuses `eth_sendRawTransaction`, and writes on a separate host that needs `Authorization: Bearer <token>` from an allowlisted IP. Set `rpc_write_urls` to the write host and `rpc_write_token` to its token. Transactions and the reads that serve them (estimate, nonce, fees, receipt) then go only to `rpc_write_urls`, with the header, and never fail over to `rpc_urls`. Other reads stay on `rpc_urls` without the header. Without `rpc_write_urls`, `rpc_urls` is used for both and gets the header, which fits an agent pointed only at the write host (it serves reads too) or at its own non validating node. The token must match `[A-Za-z0-9_-]{32,}`, is only sent over https or to loopback, and never appears in logs or `GET /config` (`rpc_write_token_set` says whether it is set). Put the agent's egress IPs in the write host's `rpc_write_allowed_cidrs`.
@@ -86,6 +88,7 @@ All under `/did-kanon/v2`, tenant authenticated.
 | `GET /org` | the signer's org from the chain |
 | `POST /did`, `PUT /did` | register the org DID (`PENDING`), update its document (org admin). `PUT /did` keeps `#key-1` on the key the wallet signs as the DID with, a document that changes it is refused |
 | `POST /did/rotate-key` | DID-level key rotation (org admin): a new Ed25519 wallet key becomes `#key-1` on chain, then the wallet DID record and its `#key-1` kid move to it. Returns `{did, did_status, tx_hash, block_number, did_document, verkey}` with the new `verkey`. A retry after a lost receipt or a crash reuses the same new key and finishes the wallet step. Peers that cached the old key must resolve the DID again |
+| `POST /did/key-pq` | add the ML-DSA-44 `#key-pq` to the org DID, or replace it with a new key (org admin), see "key-pq" below. Returns `{did, did_status, tx_hash, block_number, did_document}` |
 | `POST /org/members`, `DELETE /org/members/{address}` | invite or remove a member (org admin) |
 | `POST /org/accept`, `POST /org/leave` | accept an invite, leave the org |
 | `POST /org/admin`, `DELETE /org/admin` | offer the admin role to another account, or withdraw the offer (org admin) |
@@ -106,6 +109,22 @@ All under `/did-kanon/v2`, tenant authenticated.
 - Compute the digest offline, commit it with `POST /org/admin/next`, and compare it with `next_admin_digest` in the answer. `did_kanon.v2_0.client.next_admin_digest` needs this plugin installed with ACA-Py. On a machine without them, the SDK's `nextAdminDigest` (`@ajna-inc/kanon-sdk/v2`) gives the same digest.
 - A 502 that names a tx hash means the commit may still land, so check `GET /org/admin/next` before making a new cold key or salt.
 - After a rotation the cold key is the admin and this agent's key is out of the org, so its writes fail. The cold key signs `addMember` for an agent key offline, then the agent calls `POST /org/accept`. If the old key may be exposed, use a new one (for a per tenant key, `POST /key` with `replace: true`).
+
+## key-pq
+
+With `pq_key: true` every DID the plugin registers also gets `#key-pq`, a `Multikey` with an ML-DSA-44 public key, next to the Ed25519 `#key-1`. Its `publicKeyMultibase` is `u` plus base64url without padding of the multicodec header `0x90 0x24` (draft `mldsa-44-pub`, `0x1210`) and the 1312 byte key: 1753 characters starting with `ukC`. Nothing in the plugin signs with it yet.
+
+- `#key-pq` is published in `verificationMethod` only, no verification relationship names it. ACA-Py 1.6 picks the key for an LD proof or a JWT from every `assertionMethod` entry and raises `MultikeyManagerError` on a multikey it does not know, so listing it there would break `/vc/credentials/issue`, issue-credential v2 `ld_proof` and `/wallet/jwt/sign` by DID. It moves to `assertionMethod` once ACA-Py and verifiers handle ML-DSA.
+- `pq_key` (or `KANON_PQ_KEY`) is off by default and needs the `pq` extra. With `pq_key: true` and no ML-DSA in the installed `cryptography` the plugin refuses to start, so a bad image fails at deploy instead of on a tenant's first DID registration. An agent that also installs a package pinning `cryptography` below 48 cannot turn it on until that pin moves. In CrMS, `kanon_storage`, `signing`, `vaults` and `pq_bridge` are among the agent plugins that pin it to 44.
+- The private key never leaves the agent. Its 32 byte seed is a wallet key named `kanon_pq_key_v2:seed:<did>` (`kanon_pq_key_v2:next_seed:<did>` while a new key waits for its write), so Askar and kanon_storage encrypt it like `#key-1`. It is never in a storage record, a response, the DID document or a plugin log line.
+- `POST /did/key-pq` adds `#key-pq` to a DID that has none, or replaces it with a new key, through `updateDid`, whatever `pq_key` says. Only the wallet that holds the DID, with `#key-1` on chain on its key, can call it. It swaps only the `#key-pq` entry and takes it out of any relationship, every other entry keeps its bytes on chain. The new seed is stored before the write, so a retry after a lost receipt publishes the same key, and once that write is mined a retry only finishes the wallet step. Without ML-DSA it answers 501 `pqUnavailable`.
+- `POST /did/rotate-key` and a `PUT /did` with only `services` keep `#key-pq` as it is on chain. A `PUT /did` with a full `document` writes the `#key-pq` that document has, or none, and is refused with 400 `writeRejected` if a relationship lists `#key-pq`.
+- Gas on the local hardhat chain: `registerDid` takes about 336k without `#key-pq` and about 1.68M with it. Adding it later through `updateDid` takes about 1.46M. The exact numbers move by a few gas with the org id.
+
+Limits while a DID has `#key-pq`:
+
+- ACA-Py verifies an LD proof against that DID document only if it can fetch `https://w3id.org/security/multikey/v1`, which is not in its static context cache. Offline it fails with `Could not expand input before framing`.
+- The released Kanon SDK v2 `buildChainDidDocument` refuses a `u` Multikey, so SDK and credo-ts-kanon clients cannot write the DID document back until the SDK change that accepts it ships.
 
 ## KNR-2 revocation
 

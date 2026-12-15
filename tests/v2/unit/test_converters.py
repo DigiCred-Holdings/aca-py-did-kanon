@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 from types import SimpleNamespace
 from typing import Any
@@ -164,3 +165,34 @@ def test_f49_bad_base58_is_a_document_error() -> None:
     doc = {"verificationMethod": [{"id": "#k", "type": "Ed25519VerificationKey2020", "publicKeyBase58": "0OIl"}]}
     with pytest.raises(DidDocumentError):
         did_document_to_struct(DID, doc)
+
+
+def test_an_unreferenced_mldsa44_multikey_round_trips_byte_exact() -> None:
+    value = "u" + base64.urlsafe_b64encode(b"\x90\x24" + bytes(range(256)) * 5 + bytes(32)).decode().rstrip("=")
+    doc = {
+        "verificationMethod": [
+            {"id": "#key-1", "type": "Ed25519VerificationKey2020", "publicKeyBase58": base58.b58encode(ED_KEY).decode()},
+            {"id": "#key-pq", "type": "Multikey", "publicKeyMultibase": value},
+        ],
+        "authentication": ["#key-1"],
+        "assertionMethod": ["#key-1"],
+    }
+    vms, auth, assertion, *_rest = did_document_to_struct(DID, doc)
+    assert vms[1] == (fragment_to_bytes32("key-pq"), 4, value.encode())
+    assert auth == assertion == [fragment_to_bytes32("key-1")]
+    read = build_did_document(
+        DID,
+        SimpleNamespace(
+            verificationMethods=[SimpleNamespace(id=i, vmType=t, publicKey=k) for i, t, k in vms],
+            authentication=auth,
+            assertionMethod=assertion,
+            keyAgreement=[],
+            capabilityInvocation=[],
+            capabilityDelegation=[],
+            services=[],
+        ),
+    )
+    assert read["verificationMethod"][1] == {"id": f"{DID}#key-pq", "type": "Multikey", "controller": DID, "publicKeyMultibase": value}
+    assert read["authentication"] == read["assertionMethod"] == [f"{DID}#key-1"]
+    assert not {"keyAgreement", "capabilityInvocation", "capabilityDelegation"} & read.keys()
+    assert did_document_to_struct(DID, read)[:3] == (vms, auth, assertion)

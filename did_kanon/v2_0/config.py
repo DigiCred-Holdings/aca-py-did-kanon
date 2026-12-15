@@ -59,6 +59,7 @@ class KanonV2Config:
     rpc_timeout_seconds: int = 10
     batch_interval_s: int = 5
     allow_insecure_rpc: bool = False
+    pq_key: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.chain_id, int) or isinstance(self.chain_id, bool) or self.chain_id <= 0:
@@ -132,6 +133,7 @@ class KanonV2Config:
             "read_only": self.read_only,
             "ver001": self.ver001,
             "allow_insecure_rpc": self.allow_insecure_rpc,
+            "pq_key": self.pq_key,
         }
 
     @property
@@ -166,6 +168,7 @@ class KanonV2Config:
             rpc_timeout_seconds=_int(settings.get("rpc_timeout_seconds", 10), "rpc_timeout_seconds"),
             batch_interval_s=_int(settings.get("batch_interval_s", 5), "batch_interval_s"),
             allow_insecure_rpc=_bool(settings.get("allow_insecure_rpc"), "allow_insecure_rpc"),
+            pq_key=_bool(settings.get("pq_key"), "pq_key"),
         )
 
     @classmethod
@@ -197,6 +200,7 @@ class KanonV2Config:
                 "rpc_timeout_seconds": e.get("KANON_RPC_TIMEOUT_SECONDS") or 10,
                 "batch_interval_s": e.get("KANON_BATCH_INTERVAL_S") or 5,
                 "allow_insecure_rpc": e.get("KANON_ALLOW_INSECURE_RPC"),
+                "pq_key": e.get("KANON_PQ_KEY"),
             }
         )
 

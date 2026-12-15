@@ -1,11 +1,18 @@
 from __future__ import annotations
 
+import sys
 from typing import Iterator
 
 import pytest
 from acapy_agent.anoncreds.verifier import AnonCredsVerifier
 
+from tests.v2.pq import MLDSA_MODULE
 from tests.v2.unit.test_verifier import stub_verifier, stub_w3c  # noqa: F401
+
+
+@pytest.fixture
+def no_mldsa(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, MLDSA_MODULE, None)
 
 
 @pytest.fixture(autouse=True)

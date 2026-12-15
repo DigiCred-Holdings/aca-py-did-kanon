@@ -1,6 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import subprocess
+import sys
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -18,6 +22,7 @@ from did_kanon.v2_0.client import KanonSigner
 from did_kanon.v2_0.config import KanonConfigError
 from did_kanon.v2_0.did.resolver import KanonDIDResolver, KanonResolverError
 from did_kanon.v2_0.service import KanonService
+from tests.v2.pq import MLDSA_MODULE, requires_mldsa
 
 SETTINGS: dict[str, Any] = {
     "chain_id": 31337,
@@ -29,6 +34,21 @@ SETTINGS: dict[str, Any] = {
 }
 ORG_DID = "did:kanon:wyedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d"
 OTHER_DID = "did:kanon:wyedu:org:62c1c4a9-b4d8-4060-a878-181bbc9382d2"
+
+LOAD_LIKE_ACAPY = """
+import asyncio, json, sys
+sys.modules[sys.argv[1]] = None
+from acapy_agent.config.injection_context import InjectionContext
+from acapy_agent.core.plugin_registry import PluginRegistry
+from aiohttp import web
+
+registry = PluginRegistry()
+assert registry.register_plugin("did_kanon")
+asyncio.run(registry.init_context(InjectionContext(settings={"plugin_config": {"did_kanon": json.loads(sys.argv[2])}})))
+app = web.Application()
+asyncio.run(registry.register_admin_routes(app))
+assert "/did-kanon/v2/did/key-pq" in {r.resource.canonical for r in app.router.routes() if r.resource}
+"""
 
 
 def test_definition_registers_v2_only() -> None:
@@ -86,6 +106,35 @@ async def test_setup_from_environment_refuses_shared_key_only_on_multitenant(
     else:
         await did_kanon.setup(context)
         assert context.inject(KanonService).config.operator_key is not None
+
+
+def test_acapy_loads_the_plugin_and_its_routes_without_mldsa() -> None:
+    run = subprocess.run(
+        [sys.executable, "-c", LOAD_LIKE_ACAPY, MLDSA_MODULE, json.dumps(SETTINGS)],
+        cwd=Path(__file__).parents[3],
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert run.returncode == 0, run.stderr
+
+
+@pytest.mark.usefixtures("no_mldsa")
+async def test_setup_without_mldsa_loads_with_pq_key_off_and_refuses_it_on() -> None:
+    context = InjectionContext(settings={"plugin_config": {"did_kanon": SETTINGS}})
+    await did_kanon.setup(context)
+    assert context.inject(KanonService).config.pq_key is False
+    context = InjectionContext(settings={"plugin_config": {"did_kanon": {**SETTINGS, "pq_key": True}}})
+    with pytest.raises(KanonConfigError, match="pq_key is on.*did_kanon\\[pq\\]"):
+        await did_kanon.setup(context)
+    assert context.inject_or(KanonService) is None
+
+
+@requires_mldsa
+async def test_setup_with_mldsa_turns_pq_key_on() -> None:
+    context = InjectionContext(settings={"plugin_config": {"did_kanon": {**SETTINGS, "pq_key": True}}})
+    await did_kanon.setup(context)
+    assert context.inject(KanonService).config.pq_key is True
 
 
 @pytest.mark.parametrize(

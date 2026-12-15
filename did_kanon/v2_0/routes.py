@@ -239,6 +239,18 @@ async def rotate_did_key(request: web.Request) -> web.Response:
     return web.json_response(result.serialize())
 
 
+@docs(
+    tags=[TAG],
+    summary="Add an ML-DSA-44 #key-pq (verificationMethod only) to this org's DID, or replace it with a new key (org admin)",
+)
+@tenant_authentication
+@kanon_errors
+async def set_did_pq_key(request: web.Request) -> web.Response:
+    context: AdminRequestContext = request["context"]
+    result = await KanonOrgDidRegistrar(_service(request)).set_pq_key(context.profile)
+    return web.json_response(result.serialize())
+
+
 @docs(tags=[TAG], summary="Invite an account to this org (org admin)")
 @request_schema(AddressSchema())
 @tenant_authentication
@@ -530,6 +542,7 @@ async def register(app: web.Application) -> None:
             web.post(f"{PREFIX}/did", register_did),
             web.put(f"{PREFIX}/did", update_did),
             web.post(f"{PREFIX}/did/rotate-key", rotate_did_key),
+            web.post(f"{PREFIX}/did/key-pq", set_did_pq_key),
             web.post(f"{PREFIX}/org/members", invite_member),
             web.delete(PREFIX + "/org/members/{address}", remove_member),
             web.post(f"{PREFIX}/org/accept", accept_membership),

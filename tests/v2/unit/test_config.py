@@ -171,3 +171,14 @@ def test_write_urls_follow_the_rpc_url_rules() -> None:
     with pytest.raises(KanonConfigError, match="rpc_write_urls"):
         make(rpc_write_urls=["http://write.example"])
     assert make(rpc_write_urls=["http://write.example"], allow_insecure_rpc=True).insecure_rpc_urls == ["http://write.example"]
+
+
+def test_pq_key_is_off_unless_turned_on() -> None:
+    assert make().pq_key is False and make().redacted()["pq_key"] is False
+    assert make(pq_key=True).pq_key is True and make(pq_key="true").pq_key is True
+    env = {"KANON_CHAIN_ID": "1947", "KANON_RPC_URLS": "https://a.example", "KANON_RESOLVER_REGISTRY": BASE["resolver_registry"], "KANON_VDR": "ncedu"}
+    assert KanonV2Config.from_environment(env).pq_key is False
+    assert KanonV2Config.from_environment({**env, "KANON_PQ_KEY": ""}).pq_key is False
+    assert KanonV2Config.from_environment({**env, "KANON_PQ_KEY": "true"}).pq_key is True
+    with pytest.raises(KanonConfigError, match="pq_key"):
+        make(pq_key="maybe")

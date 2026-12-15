@@ -1,20 +1,33 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 from typing import Any, Optional
 
 import pytest
 from acapy_agent.admin.request_context import AdminRequestContext
 from acapy_agent.utils.testing import create_test_profile
+from acapy_agent.wallet.base import BaseWallet
+from acapy_agent.wallet.did_info import DIDInfo
+from acapy_agent.wallet.did_method import DIDMethods
+from acapy_agent.wallet.key_type import ED25519, KeyTypes
 from aiohttp import web
 from eth_abi import encode
 from eth_account import Account
 from eth_utils import keccak
 
 from did_kanon.v2_0 import routes
+from did_kanon.v2_0.client import Resolved
 from did_kanon.v2_0.config import KanonV2Config
-from did_kanon.v2_0.errors import KanonContractError, decode_revert
+from did_kanon.v2_0.contracts.chain import TxResult
+from did_kanon.v2_0.converters import did_document_to_struct
+from did_kanon.v2_0.did.did_method import KANON
+from did_kanon.v2_0.did.pq_key import PQ_UNAVAILABLE, KanonPqKeyRecord
+from did_kanon.v2_0.did.registrar import initial_document
+from did_kanon.v2_0.errors import KanonContractError, KanonNotFound, decode_revert
 from did_kanon.v2_0.service import KanonService
+from tests.v2.pq import requires_mldsa
+from tests.v2.unit.test_registrar import DID, _chain_doc, _from_struct
 
 KEY = "0x" + "44" * 32
 SETTINGS: dict[str, Any] = {
@@ -69,9 +82,10 @@ async def test_config_route_hides_secrets(service: KanonService) -> None:
     assert "secret" not in resp.text and "apikey" not in resp.text and KEY[2:] not in resp.text  # type: ignore[operator]
 
 
-async def test_routes_require_auth(service: KanonService) -> None:
+@pytest.mark.parametrize("handler", [routes.get_config, routes.set_did_pq_key])
+async def test_routes_require_auth(service: KanonService, handler: Any) -> None:
     with pytest.raises(web.HTTPUnauthorized):
-        await routes.get_config(FakeRequest(await make_context(service, insecure=False)))
+        await handler(FakeRequest(await make_context(service, insecure=False)))
 
 
 async def test_invite_rejects_bad_address(service: KanonService) -> None:
@@ -443,3 +457,79 @@ async def test_revocation_status_live_leaf(service: KanonService, monkeypatch: p
     out, pinned = await _status_with_chain(service, monkeypatch, leaf_at=7, found=None)
     assert out["onChainLeafIsZero"] is False
     assert pinned == [True]
+
+
+async def _did_context(service: KanonService) -> AdminRequestContext:
+    context = await make_context(service)
+    methods = DIDMethods()
+    methods.register(KANON)
+    context.profile.context.injector.bind_instance(DIDMethods, methods)
+    context.profile.context.injector.bind_instance(KeyTypes, KeyTypes())
+    return context
+
+
+def _fake_did_chain(service: KanonService, monkeypatch: pytest.MonkeyPatch, struct: Any = None) -> dict[str, Any]:
+    chain: dict[str, Any] = {"struct": struct, "writes": 0}
+
+    async def resolve_did(did: str) -> Resolved:
+        if chain["struct"] is None:
+            raise KanonNotFound(f"DID not found: {did}")
+        return Resolved(_from_struct(chain["struct"]), {"kanon": {"didStatus": "APPROVED"}})
+
+    async def get_did_record(did: str) -> Any:
+        return SimpleNamespace(doc=_chain_doc(chain["struct"]))
+
+    async def write(signer: Any, struct: Any) -> TxResult:
+        chain["struct"], chain["writes"] = struct, chain["writes"] + 1
+        return TxResult("0x1", 2, 3)
+
+    for name, fake in (("resolve_did", resolve_did), ("get_did_record", get_did_record), ("register_did", write), ("update_did", write)):
+        monkeypatch.setattr(service.client, name, fake)
+    return chain
+
+
+@requires_mldsa
+async def test_key_pq_route_adds_the_key_and_never_returns_the_seed(
+    service: KanonService, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    app = web.Application()
+    await routes.register(app)
+    assert ("POST", "/did-kanon/v2/did/key-pq") in {(r.method, r.resource.canonical) for r in app.router.routes() if r.resource}
+
+    context = await _did_context(service)
+    async with context.profile.session() as session:
+        wallet = session.inject(BaseWallet)
+        verkey = (await wallet.create_key(ED25519)).verkey
+        await wallet.store_did(DIDInfo(did=DID, verkey=verkey, metadata={}, method=KANON, key_type=ED25519))
+    _fake_did_chain(service, monkeypatch, did_document_to_struct(DID, initial_document(verkey, None)))
+    with caplog.at_level("DEBUG"):
+        resp = await routes.set_did_pq_key(FakeRequest(context))
+    out = body(resp)
+    assert resp.status == 200 and (out["did"], out["tx_hash"], out["did_status"]) == (DID, "0x1", "APPROVED")
+    assert [vm["id"] for vm in out["did_document"]["verificationMethod"]] == [f"{DID}#key-1", f"{DID}#key-pq"]
+    assert out["did_document"]["authentication"] == out["did_document"]["assertionMethod"] == [f"{DID}#key-1"]
+    async with context.profile.session() as session:
+        record = await KanonPqKeyRecord.retrieve(session, DID)
+    assert record is not None and record.seed and record.next_seed is None
+    assert record.seed not in resp.text and record.seed not in caplog.text  # type: ignore[operator]
+
+
+@pytest.mark.usefixtures("no_mldsa")
+async def test_did_routes_work_without_mldsa_and_key_pq_says_what_to_install(
+    service: KanonService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    context = await _did_context(service)
+    chain = _fake_did_chain(service, monkeypatch)
+    registered = await routes.register_did(FakeRequest(context, {}))
+    assert registered.status == 201
+    assert [vm["id"] for vm in body(registered)["did_document"]["verificationMethod"]] == [f"{DID}#key-1"]
+    rotated = await routes.rotate_did_key(FakeRequest(context))
+    assert rotated.status == 200 and body(rotated)["verkey"] != body(registered)["verkey"]
+    services = [{"id": "#didcomm", "type": "DIDCommMessaging", "serviceEndpoint": "https://agent.example"}]
+    updated = await routes.update_did(FakeRequest(context, {"services": services}))
+    assert updated.status == 200 and body(updated)["did_document"]["service"][0]["id"] == f"{DID}#didcomm"
+    assert chain["writes"] == 3
+
+    resp = await routes.set_did_pq_key(FakeRequest(context))
+    assert resp.status == 501 and body(resp) == {"error": "pqUnavailable", "message": PQ_UNAVAILABLE}
+    assert chain["writes"] == 3
