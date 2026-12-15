@@ -10,6 +10,7 @@ from typing import Any, Awaitable, Callable, Mapping, Optional, Sequence
 from did_kanon.v2_0.client import KanonClient
 from did_kanon.v2_0.contracts.chain import MAX_HEAD_LAG_SECONDS, Head
 from did_kanon.v2_0.errors import KanonError
+from did_kanon.v2_0.identifiers import parse_did
 from did_kanon.v2_0.revocation.encoding import (
     N_ATTR,
     REFERENT,
@@ -36,7 +37,11 @@ BINDING = "kanon_rev_binding"
 RPC = "kanon_rev_rpc"
 STALE = "kanon_rev_stale"
 INVALID = "kanon_rev_invalid"
+PAST_DATE = "kanon_rev_past_date"
 VER001 = "ver001"
+
+PAST_DATE_GRACE_SECONDS = 60
+_REQUEST_SECTIONS = ("requested_attributes", "requested_predicates")
 
 _SUB_PROOF_SECTIONS = ("revealed_attrs", "revealed_attr_groups", "unrevealed_attrs", "predicates")
 
@@ -262,8 +267,62 @@ async def _newer_head(client: KanonClient, head: Head, now: Callable[[], float])
         await asyncio.sleep(STALE_RETRY_POLL_SECONDS)
 
 
+def _names_kanon(item: Mapping[str, Any]) -> bool:
+    return any(
+        isinstance(value, str) and parse_did(value.split("/")[0]) is not None
+        for restriction in item.get("restrictions") or []
+        if isinstance(restriction, dict)
+        for key, value in restriction.items()
+        if not key.startswith("attr::")
+    )
+
+
+def _past_date(pres_req: Mapping[str, Any], item: Mapping[str, Any], requested_at: float) -> Optional[int]:
+    """The `to` that applies to `item` when it is before the request. The item's own `non_revoked` wins."""
+    interval = item.get("non_revoked")
+    if interval is None:
+        interval = pres_req.get("non_revoked")
+    to = interval.get("to") if isinstance(interval, dict) else None
+    return int(to) if to is not None and int(to) < requested_at - PAST_DATE_GRACE_SECONDS else None
+
+
+def refuse_past_date(pres_req: Mapping[str, Any], now: Callable[[], float] = time.time) -> None:
+    """Raises ValueError when an item restricted to did:kanon asks for non-revocation on a past date."""
+    for section in _REQUEST_SECTIONS:
+        for referent, item in (pres_req.get(section) or {}).items():
+            if not isinstance(item, dict) or not _names_kanon(item):
+                continue
+            to = _past_date(pres_req, item, now())
+            if to is not None:
+                raise ValueError(
+                    f"{section}.{referent} asks for non-revocation at a past date (non_revoked.to {to}). did:kanon can "
+                    "only prove that a credential is not revoked now, so leave non_revoked out"
+                )
+
+
+def past_date_failures(
+    pres_req: Mapping[str, Any], pres: Mapping[str, Any], requested_at: float
+) -> list[tuple[str, str]]:
+    """Presented did:kanon cred defs the request asked about a past date for, whatever its restrictions named."""
+    requested_proof = pres.get("requested_proof") or {}
+    failures: list[tuple[str, str]] = []
+    for index, ident in enumerate(pres.get("identifiers") or []):
+        cred_def_id = (ident or {}).get("cred_def_id")
+        if not isinstance(cred_def_id, str) or not cred_def_id.startswith("did:kanon:"):
+            continue
+        items = [
+            (pres_req.get(section) or {}).get(referent)
+            for referent in sub_proof_referents(requested_proof, index)
+            for section in _REQUEST_SECTIONS
+        ]
+        if any(item and _past_date(pres_req, item, requested_at) is not None for item in items):
+            failures.append((PAST_DATE, cred_def_id))
+    return failures
+
+
 def prepare_proof_request(proof_request: Mapping[str, Any]) -> dict[str, Any]:
     """Adds the kanon_nonrev referent VER-002 needs. CrMS calls this for every proof request."""
+    refuse_past_date(proof_request)
     requested = dict(proof_request.get("requested_attributes") or {})
     if REFERENT in requested and requested[REFERENT] != {"name": REFERENT}:
         raise ValueError(f"requested_attributes.{REFERENT} is reserved for Kanon non-revocation")

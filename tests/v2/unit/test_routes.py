@@ -174,6 +174,7 @@ class _PresEx:
     def __init__(self, verified: Optional[str], anoncreds: bool = True) -> None:
         self.pres_ex_id = "pe-1"
         self.verified = verified
+        self.created_at = "2026-01-01T00:00:00Z"
         self.pres = _Attached({"identifiers": []} if anoncreds else None)
         self.pres_request = _Attached({"nonce": "1"} if anoncreds else None)
 
@@ -215,6 +216,19 @@ async def test_f38_check_route_ok_needs_the_cl_result_and_both_checks(
     out = body(await routes.check_presentation_route(FakeRequest(await make_context(service), pres_ex_id="pe-1")))
     assert out["ok"] is expected
     assert out["ver001"]["ok"] is True and out["ver002"]["ok"] is ver002_ok and out["verified"] == verified
+
+
+async def test_check_route_reports_a_past_date(service: KanonService, monkeypatch: pytest.MonkeyPatch) -> None:
+    cred_def_id = "did:kanon:ncedu:org:17c4485e-033f-42db-8a1d-2c8934f1b07d/anoncreds/v0/CLAIM_DEF/x"
+    record = _PresEx("true")
+    record.pres = _Attached(
+        {"identifiers": [{"cred_def_id": cred_def_id}], "requested_proof": {"predicates": {"p": {"sub_proof_index": 0}}}}
+    )
+    record.pres_request = _Attached({"nonce": "1", "requested_predicates": {"p": {"non_revoked": {"to": 1_700_000_000}}}})
+    _check_route(service, monkeypatch, record, True)
+    out = body(await routes.check_presentation_route(FakeRequest(await make_context(service), pres_ex_id="pe-1")))
+    assert out["ok"] is False
+    assert out["ver002"]["failures"] == [f"kanon_ver002::kanon_rev_past_date::{cred_def_id}"]
 
 
 async def test_f38_check_route_refuses_indy_presentations(service: KanonService, monkeypatch: pytest.MonkeyPatch) -> None:

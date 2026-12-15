@@ -12,6 +12,7 @@ from acapy_agent.core.profile import Profile
 from acapy_agent.core.util import STARTUP_EVENT_PATTERN
 from acapy_agent.messaging.models.base import BaseModelError
 from acapy_agent.messaging.models.openapi import OpenAPISchema
+from acapy_agent.messaging.util import str_to_epoch
 from acapy_agent.protocols.present_proof.v2_0.messages.pres_format import V20PresFormat
 from acapy_agent.protocols.present_proof.v2_0.models.pres_exchange import V20PresExRecord
 from acapy_agent.storage.error import StorageNotFoundError
@@ -25,7 +26,7 @@ from did_kanon.v2_0.did.registrar import KanonOrgDidRegistrar
 from did_kanon.v2_0.errors import KanonError, KanonNotFound, KanonWriteRejected, http_status_for
 from did_kanon.v2_0.identifiers import is_uuid_v4, parse_object_id
 from did_kanon.v2_0.revocation.records import KanonLeafRecord
-from did_kanon.v2_0.revocation.verifier import check_non_revocation, prepare_proof_request
+from did_kanon.v2_0.revocation.verifier import check_non_revocation, past_date_failures, prepare_proof_request
 from did_kanon.v2_0.keys.provider import KanonKeyError, KanonKeyExistsError
 from did_kanon.v2_0.service import KanonService, tenant_ref_of
 
@@ -398,6 +399,7 @@ async def check_presentation_route(request: web.Request) -> web.Response:
     ver002 = await check_non_revocation(
         service.client, pres_req, pres, head=head, authorize_at=authorizer(service.client, presentation_pairs(pres))
     )
+    ver002.failures.extend(past_date_failures(pres_req, pres, str_to_epoch(record.created_at)))
     return web.json_response(
         {
             "pres_ex_id": record.pres_ex_id,

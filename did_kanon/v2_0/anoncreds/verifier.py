@@ -4,6 +4,9 @@ ACA-Py 1.6 has no injectable hook for AnonCreds presentation verification: the p
 anoncreds format handler builds `AnonCredsVerifier(profile)` directly. So the checks run from
 wrappers around `AnonCredsVerifier.verify_presentation` and `verify_presentation_w3c` (the DIF
 DataIntegrityProof path), installed at plugin setup, and are also exposed as an admin route.
+
+`AnonCredsVerifier.non_revoc_intervals` drops `non_revoked` for did:kanon, so a past date is refused
+around it: when the request is created and, against the exchange's creation time, in the handler.
 """
 
 from __future__ import annotations
@@ -17,7 +20,14 @@ from did_kanon.v2_0.client import KanonClient
 from did_kanon.v2_0.contracts.chain import Head
 from did_kanon.v2_0.errors import KanonError, KanonNotFound
 from did_kanon.v2_0.identifiers import parse_object_id
-from did_kanon.v2_0.revocation.verifier import check_non_revocation, head_lag_failure, refuse_revocable
+from did_kanon.v2_0.revocation.verifier import (
+    Ver002Result,
+    check_non_revocation,
+    head_lag_failure,
+    past_date_failures,
+    refuse_past_date,
+    refuse_revocable,
+)
 
 LOGGER = logging.getLogger(__name__)
 
@@ -243,6 +253,7 @@ def install_verifier_hook(client_of: Callable[[Any], Optional[tuple[KanonClient,
     `client_of(profile)` returns (client, ver001 mode) or None.
     """
     _install_w3c_hook(client_of)
+    _install_past_date_hooks(client_of)
     from acapy_agent.anoncreds.verifier import AnonCredsVerifier
 
     if getattr(AnonCredsVerifier.verify_presentation, _PATCH_FLAG, False):
@@ -316,3 +327,56 @@ def _install_w3c_hook(client_of: Callable[[Any], Optional[tuple[KanonClient, str
 
     setattr(verify_presentation_w3c, _PATCH_FLAG, True)
     AnonCredsVerifier.verify_presentation_w3c = verify_presentation_w3c
+
+
+def _install_past_date_hooks(client_of: Callable[[Any], Optional[tuple[KanonClient, str]]]) -> None:
+    from acapy_agent.messaging.models.base import BaseModelError
+    from acapy_agent.messaging.util import str_to_epoch
+    from acapy_agent.protocols.present_proof.v2_0.formats.anoncreds.handler import AnonCredsPresExchangeHandler
+    from acapy_agent.protocols.present_proof.v2_0.manager import V20PresManager
+
+    if getattr(AnonCredsPresExchangeHandler.verify_pres, _PATCH_FLAG, False):
+        return
+    anoncreds = AnonCredsPresExchangeHandler.format
+    original_free = V20PresManager.create_exchange_for_request
+    original_bound = V20PresManager.create_bound_request
+    original_verify = AnonCredsPresExchangeHandler.verify_pres
+
+    def refuse(message: Any, now: Callable[[], float] = time.time) -> None:
+        try:
+            refuse_past_date(message.attachment(anoncreds) or {}, now)
+        except ValueError as err:
+            # The present-proof routes answer 400 with the reason for this error type.
+            raise BaseModelError(str(err)) from err
+
+    async def create_exchange_for_request(
+        self: V20PresManager, connection_id: str, pres_request_message: Any, *args: Any, **kwargs: Any
+    ) -> Any:
+        refuse(pres_request_message)
+        return await original_free(self, connection_id, pres_request_message, *args, **kwargs)
+
+    async def create_bound_request(self: V20PresManager, pres_ex_record: Any, *args: Any, **kwargs: Any) -> Any:
+        refuse(pres_ex_record.pres_proposal, lambda: str_to_epoch(pres_ex_record.created_at))
+        return await original_bound(self, pres_ex_record, *args, **kwargs)
+
+    async def verify_pres(self: AnonCredsPresExchangeHandler, pres_ex_record: Any) -> Any:
+        pres_req = pres_ex_record.pres_request.attachment(anoncreds) or {}
+        pres = pres_ex_record.pres.attachment(anoncreds) or {}
+        requested_at = str_to_epoch(pres_ex_record.created_at)
+        notes = Ver002Result(failures=past_date_failures(pres_req, pres, requested_at)).notes()
+        record = await original_verify(self, pres_ex_record)
+        if not notes:
+            return record
+        record.verified_msgs = [*(record.verified_msgs or []), *notes]
+        bound = client_of(self.profile)
+        if bound is not None and bound[1] == "warn":
+            LOGGER.warning("did:kanon: VER-002 relaxed to a warning: %s", notes)
+            return record
+        LOGGER.info("did:kanon: VER-002 rejected presentation: %s", notes)
+        record.verified = "false"
+        return record
+
+    setattr(verify_pres, _PATCH_FLAG, True)
+    V20PresManager.create_exchange_for_request = create_exchange_for_request
+    V20PresManager.create_bound_request = create_bound_request
+    AnonCredsPresExchangeHandler.verify_pres = verify_pres
