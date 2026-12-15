@@ -68,7 +68,7 @@ async def test_revoke_by_index_tells_the_holder(env: Env, outbox: Outbox) -> Non
     assert len(outbox.sent) == 1
 
 
-async def test_a_late_leaf_tells_the_holder_once_it_is_zero(env: Env, outbox: Outbox) -> None:
+async def test_a_late_leaf_tells_the_holder_once_it_is_revoked(env: Env, outbox: Outbox) -> None:
     record = await issued(env)
     held = HeldInsert(env)
     env.client.insert_leaves = held  # type: ignore[method-assign]
@@ -82,7 +82,7 @@ async def test_a_late_leaf_tells_the_holder_once_it_is_zero(env: Env, outbox: Ou
     assert outbox.sent == []
     held.release.set()
     await flush
-    assert env.client.tree == [0] and len(outbox.sent) == 1
+    assert env.client.revoked == {0} and len(outbox.sent) == 1
 
 
 @pytest.mark.parametrize(
@@ -105,7 +105,7 @@ async def test_a_failed_notice_is_logged_and_the_revoke_stands(
     outbox.result = result
     with caplog.at_level(logging.WARNING):
         (out,) = await env.batcher.revoke_cred_exs(env.profile, [record.cred_ex_id])
-    assert out.state == "revoked" and env.client.tree == [0]
+    assert out.state == "revoked" and env.client.revoked == {0}
     assert f"revocation notice for {record.cred_ex_id}" in caplog.text
 
 

@@ -718,12 +718,38 @@
  },
  {
   "inputs": [],
+  "name": "ENTRY_TAG",
+  "outputs": [
+   {
+    "internalType": "uint256",
+    "name": "",
+    "type": "uint256"
+   }
+  ],
+  "stateMutability": "view",
+  "type": "function"
+ },
+ {
+  "inputs": [],
   "name": "GOVERNANCE_ROLE",
   "outputs": [
    {
     "internalType": "bytes32",
     "name": "",
     "type": "bytes32"
+   }
+  ],
+  "stateMutability": "view",
+  "type": "function"
+ },
+ {
+  "inputs": [],
+  "name": "LIVE",
+  "outputs": [
+   {
+    "internalType": "uint64",
+    "name": "",
+    "type": "uint64"
    }
   ],
   "stateMutability": "view",
@@ -789,6 +815,19 @@
     "internalType": "uint256",
     "name": "",
     "type": "uint256"
+   }
+  ],
+  "stateMutability": "view",
+  "type": "function"
+ },
+ {
+  "inputs": [],
+  "name": "NOW",
+  "outputs": [
+   {
+    "internalType": "uint64",
+    "name": "",
+    "type": "uint64"
    }
   ],
   "stateMutability": "view",
@@ -872,6 +911,11 @@
     "type": "uint256[256]"
    },
    {
+    "internalType": "uint256[256]",
+    "name": "times",
+    "type": "uint256[256]"
+   },
+   {
     "internalType": "uint256[16]",
     "name": "upperSiblings",
     "type": "uint256[16]"
@@ -942,6 +986,52 @@
     "internalType": "address",
     "name": "hasher",
     "type": "address"
+   }
+  ],
+  "stateMutability": "view",
+  "type": "function"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes16",
+    "name": "issuerOrgId",
+    "type": "bytes16"
+   },
+   {
+    "internalType": "bytes16",
+    "name": "credDefId",
+    "type": "bytes16"
+   },
+   {
+    "internalType": "uint32",
+    "name": "index",
+    "type": "uint32"
+   }
+  ],
+  "name": "entryAt",
+  "outputs": [
+   {
+    "components": [
+     {
+      "internalType": "uint256",
+      "name": "leaf",
+      "type": "uint256"
+     },
+     {
+      "internalType": "uint64",
+      "name": "issuedAt",
+      "type": "uint64"
+     },
+     {
+      "internalType": "uint64",
+      "name": "revokedAt",
+      "type": "uint64"
+     }
+    ],
+    "internalType": "struct IKanonRevocationRegistry.Entry",
+    "name": "",
+    "type": "tuple"
    }
   ],
   "stateMutability": "view",
@@ -1144,35 +1234,6 @@
     "internalType": "bool",
     "name": "",
     "type": "bool"
-   }
-  ],
-  "stateMutability": "view",
-  "type": "function"
- },
- {
-  "inputs": [
-   {
-    "internalType": "bytes16",
-    "name": "issuerOrgId",
-    "type": "bytes16"
-   },
-   {
-    "internalType": "bytes16",
-    "name": "credDefId",
-    "type": "bytes16"
-   },
-   {
-    "internalType": "uint32",
-    "name": "index",
-    "type": "uint32"
-   }
-  ],
-  "name": "leafAt",
-  "outputs": [
-   {
-    "internalType": "uint256",
-    "name": "",
-    "type": "uint256"
    }
   ],
   "stateMutability": "view",
@@ -1568,6 +1629,72 @@
    }
   ],
   "name": "verifyNonRevocation",
+  "outputs": [
+   {
+    "internalType": "enum IKanonRevocationRegistry.VerifyResult",
+    "name": "",
+    "type": "uint8"
+   }
+  ],
+  "stateMutability": "view",
+  "type": "function"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes16",
+    "name": "issuerOrgId",
+    "type": "bytes16"
+   },
+   {
+    "internalType": "bytes16",
+    "name": "credDefId",
+    "type": "bytes16"
+   },
+   {
+    "internalType": "uint64",
+    "name": "asOf",
+    "type": "uint64"
+   },
+   {
+    "components": [
+     {
+      "internalType": "uint256[8]",
+      "name": "proof",
+      "type": "uint256[8]"
+     },
+     {
+      "internalType": "uint256",
+      "name": "root",
+      "type": "uint256"
+     },
+     {
+      "internalType": "uint256",
+      "name": "nonce",
+      "type": "uint256"
+     },
+     {
+      "internalType": "uint256",
+      "name": "revealDigest",
+      "type": "uint256"
+     },
+     {
+      "internalType": "uint256",
+      "name": "presentationTag",
+      "type": "uint256"
+     },
+     {
+      "internalType": "uint256",
+      "name": "tagSalt",
+      "type": "uint256"
+     }
+    ],
+    "internalType": "struct IKanonRevocationRegistry.NonRevocationProof",
+    "name": "p",
+    "type": "tuple"
+   }
+  ],
+  "name": "verifyNonRevocationAt",
   "outputs": [
    {
     "internalType": "enum IKanonRevocationRegistry.VerifyResult",

@@ -19,7 +19,7 @@ REVOCATION_FORMAT = "indy-anoncreds"
 
 
 async def notify_holder(profile: Profile, record: KanonLeafRecord) -> None:
-    """Best effort, a lost notice never fails the revoke. Skips a record whose leaf is not confirmed zero on chain."""
+    """Best effort, a lost notice never fails the revoke. Skips a record whose revoke is not confirmed on chain."""
     if record.state != "revoked" or record.error or record.index is None or not record.leaf or not record.connection_id:
         return
     try:

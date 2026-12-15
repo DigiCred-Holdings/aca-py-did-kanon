@@ -30,6 +30,7 @@ from acapy_agent.tests import mock
 from acapy_agent.transport.inbound.receipt import MessageReceipt
 from acapy_agent.utils.testing import create_test_profile
 
+from did_kanon.v2_0.client import RevocationEntry
 from did_kanon.v2_0.errors import ContractRevert, KanonContractError, KanonInternalError, KanonWriteRejected
 from did_kanon.v2_0.revocation import batcher as batcher_module
 from did_kanon.v2_0.revocation import listener as listener_module
@@ -51,6 +52,7 @@ class FakeClient:
     def __init__(self) -> None:
         self.revocable: dict[str, Optional[str]] = {CRED_DEF: V["ids"]["revRegDefId"]}
         self.tree: list[int] = []
+        self.revoked: set[int] = set()
         self.seen: dict[int, int] = {}
         self.inserts: list[list[int]] = []
         self.revokes: list[list[int]] = []
@@ -103,16 +105,15 @@ class FakeClient:
     async def get_org(self, org_uuid: str, vdr: Optional[str] = None) -> dict[str, Any]:
         return {"capabilities": {"canIssue": self.can_issue}}
 
-    async def leaf_at(self, cred_def_id: str, index: int) -> int:
-        return self.tree[index]
+    async def entry_at(self, cred_def_id: str, index: int) -> Optional[RevocationEntry]:
+        return RevocationEntry(self.tree[index], 100, 200 if index in self.revoked else None)
 
     async def leaf_index_of(self, cred_def_id: str, leaf: int) -> Optional[int]:
         return self.seen.get(leaf)
 
     async def revoke(self, signer: Any, cred_def_id: str, indices: list[int]) -> Tx:
         self.revokes.append(list(indices))
-        for i in indices:
-            self.tree[i] = 0
+        self.revoked.update(indices)
         return Tx(1000 + len(self.revokes))
 
 
@@ -276,7 +277,7 @@ async def test_duplicate_leaf_is_marked_active_and_a_revoke_still_goes_out(env: 
     record = await issued(env)
     leaf = int(HOLDER["leaf"])
     env.client.seen[leaf] = 0
-    env.client.tree.append(0)
+    env.client.tree.append(leaf)
     await env.batcher.flush(env.profile, CRED_DEF)
     rec = await env.record(record.cred_ex_id)
     assert (rec.state, rec.index) == ("active", 0)
@@ -291,17 +292,17 @@ async def test_a_stale_leaf_read_after_duplicate_leaf_never_marks_a_live_leaf_re
     env.client.lose_next_receipt = True
     await env.batcher.flush(env.profile, CRED_DEF)
 
-    async def lagging(cred_def_id: str, index: int) -> int:
-        return 0
+    async def lagging(cred_def_id: str, index: int) -> None:
+        return None
 
-    monkeypatch.setattr(env.client, "leaf_at", lagging)
+    monkeypatch.setattr(env.client, "entry_at", lagging)
     await env.batcher.flush(env.profile, CRED_DEF)
     rec = await env.record(record.cred_ex_id)
     assert (rec.state, rec.index, rec.insert_unconfirmed) == ("active", 0, False)
     assert env.client.tree == [int(HOLDER["leaf"])] and env.client.revokes == []
     monkeypatch.undo()
     await env.batcher.revoke_cred_exs(env.profile, [record.cred_ex_id])
-    assert env.client.revokes == [[0]] and env.client.tree == [0]
+    assert env.client.revokes == [[0]] and env.client.revoked == {0}
 
 
 async def test_revoke_active_by_cred_ex_id(env: Env) -> None:
@@ -309,7 +310,7 @@ async def test_revoke_active_by_cred_ex_id(env: Env) -> None:
     await env.batcher.flush(env.profile, CRED_DEF)
     out = await env.batcher.revoke_cred_exs(env.profile, [record.cred_ex_id])
     assert [r.state for r in out] == ["revoked"]
-    assert env.client.revokes == [[0]] and env.client.tree[0] == 0
+    assert env.client.revokes == [[0]] and env.client.revoked == {0}
     rec = await env.record(record.cred_ex_id)
     assert rec.state == "revoked" and rec.txs[-1] == Tx(1001).tx_hash
     await env.batcher.revoke_cred_exs(env.profile, [record.cred_ex_id])
@@ -324,29 +325,29 @@ async def test_revoking_a_queued_leaf_drops_it(env: Env) -> None:
     assert env.client.inserts == [] and env.client.revokes == []
 
 
-async def test_cli1_revoke_after_a_lost_receipt_zeroes_the_on_chain_leaf(env: Env) -> None:
+async def test_cli1_revoke_after_a_lost_receipt_revokes_the_on_chain_leaf(env: Env) -> None:
     record = await issued(env)
     env.client.lose_next_receipt = True
     assert await env.batcher.flush(env.profile, CRED_DEF) == 1
     assert (await env.record(record.cred_ex_id)).state == "queued" and env.client.tree == [int(HOLDER["leaf"])]
     (out,) = await env.batcher.revoke_cred_exs(env.profile, [record.cred_ex_id])
     assert (out.state, out.index) == ("revoked", 0)
-    assert env.client.revokes == [[0]] and env.client.tree == [0]
+    assert env.client.revokes == [[0]] and env.client.revoked == {0}
     assert len(env.client.inserts) == 1
     assert await env.batcher.flush(env.profile, CRED_DEF) == 0
 
 
-async def test_cli1_revoke_after_an_unsent_insert_inserts_then_zeroes(env: Env) -> None:
+async def test_cli1_revoke_after_an_unsent_insert_inserts_then_revokes(env: Env) -> None:
     record = await issued(env)
     env.client.fail_next_insert = KanonInternalError("connection reset")
     assert await env.batcher.flush(env.profile, CRED_DEF) == 1
     assert env.client.tree == []
     (out,) = await env.batcher.revoke_cred_exs(env.profile, [record.cred_ex_id])
     assert (out.state, out.index) == ("revoked", 0)
-    assert env.client.tree == [0] and env.client.revokes == [[0]]
+    assert env.client.revoked == {0} and env.client.revokes == [[0]]
 
 
-async def test_cli1_revoke_while_inserts_are_refused_still_zeroes_a_landed_leaf(env: Env) -> None:
+async def test_cli1_revoke_while_inserts_are_refused_still_revokes_a_landed_leaf(env: Env) -> None:
     first, second = await issued(env), await issued(env, {**HOLDER["values"], "gpa": {"raw": "351", "encoded": "351"}})
     env.client.lose_next_receipt = True
     await env.batcher.flush(env.profile, CRED_DEF)
@@ -357,7 +358,7 @@ async def test_cli1_revoke_while_inserts_are_refused_still_zeroes_a_landed_leaf(
     env.client.fail_next_insert = KanonContractError(ContractRevert("OrgNotApproved", ()))
     out = await env.batcher.revoke_cred_exs(env.profile, [landed.cred_ex_id, unsent.cred_ex_id])
     assert [(r.state, r.index) for r in out] == [("revoked", 0), ("revoked", None)]
-    assert env.client.revokes == [[0]] and env.client.tree == [0]
+    assert env.client.revokes == [[0]] and env.client.revoked == {0}
     blocked = await env.record(unsent.cred_ex_id)
     assert (blocked.insert_unconfirmed, blocked.error) == (True, BLOCKED)
 
@@ -395,7 +396,7 @@ async def test_a_pending_insert_that_lands_in_the_revoke_insert_block_still_gets
     env.client.insert_leaves = same_block  # type: ignore[method-assign]
     (out,) = await env.batcher.revoke_cred_exs(env.profile, [record.cred_ex_id])
     assert (out.state, out.index, out.insert_unconfirmed) == ("revoked", 0, False)
-    assert env.client.revokes == [[0]] and env.client.tree == [0]
+    assert env.client.revokes == [[0]] and env.client.revoked == {0}
 
 
 async def test_a_pending_insert_that_lands_after_a_refused_revoke_is_revoked_on_retry(env: Env) -> None:
@@ -408,7 +409,7 @@ async def test_a_pending_insert_that_lands_after_a_refused_revoke_is_revoked_on_
     land(env, pending)
     (again,) = await env.batcher.revoke_cred_exs(env.profile, [record.cred_ex_id])
     assert (again.state, again.index, again.insert_unconfirmed, again.error) == ("revoked", 0, False, None)
-    assert env.client.revokes == [[0]] and env.client.tree == [0]
+    assert env.client.revokes == [[0]] and env.client.revoked == {0}
 
 
 async def test_a_refused_insert_is_not_unconfirmed(env: Env) -> None:
@@ -690,7 +691,7 @@ async def test_a_leaf_queued_during_an_in_flight_insert_waits_for_nothing_and_st
     await batcher.close()
 
 
-async def test_a_revoke_while_the_insert_is_in_flight_zeroes_the_leaf(env: Env) -> None:
+async def test_a_revoke_while_the_insert_is_in_flight_revokes_the_leaf(env: Env) -> None:
     record = await issued(env)
     slow_inserts(env, 0.3)
     flush = asyncio.create_task(env.batcher.flush(env.profile, CRED_DEF))
@@ -700,7 +701,7 @@ async def test_a_revoke_while_the_insert_is_in_flight_zeroes_the_leaf(env: Env) 
     await flush
     rec = await env.record(record.cred_ex_id)
     assert (out.state, rec.state, rec.index) == ("revoked", "revoked", 0)
-    assert env.client.tree == [0] and env.client.revokes == [[0]]
+    assert env.client.revoked == {0} and env.client.revokes == [[0]]
 
 
 async def test_two_flushes_of_one_cred_def_never_send_the_same_batch(env: Env) -> None:

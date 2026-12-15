@@ -15,13 +15,17 @@ from did_kanon.v2_0.revocation.poseidon import P, poseidon
 DEPTH = 24
 N_ATTR = 16
 N_PRED = 2
-MAX_INSERT = 256
+MAX_INSERT = 128
 MAX_REVOKE = 32
 LEAF_TAG = 1
 NODE_TAG = 2
 HOLDER_TAG = 3
 PTAG_TAG = 4
 REVEAL_TAG = 5
+ENTRY_TAG = 6
+# revokedAt of an entry that is not revoked, and asOf of a check for now.
+LIVE = 2**64 - 1
+NOW = 2**64 - 2
 OP_NONE = 0
 OP_GE = 1
 OP_LE = 2
@@ -33,6 +37,10 @@ ENTROPY_RE = re.compile("^kanon:hc1:[0-9a-f]{64}$")
 
 _DECIMAL_RE = re.compile("-?(0|[1-9][0-9]*)")
 _WHITESPACE_RE = re.compile("[ \t\n\r]")
+_WIRE_KEYS = {"v", "tagSalt", "presentationTag", "entries"}
+_PROOF_KEYS = {"credDefId", "referents", "root", "proof"}
+_REVOKED_KEYS = {"credDefId", "referents", "revoked"}
+_REPEATED_KEYS = {"tagSalt", "presentationTag"}
 
 
 class KanonUnbindable(ValueError):
@@ -126,6 +134,10 @@ def leaf_hash(credential_def_felt: int, attrs: Sequence[int], commitment: int) -
     return poseidon([LEAF_TAG, credential_def_felt, poseidon(attrs), commitment])
 
 
+def entry_hash(leaf: int, issued_at: int, revoked_at: int) -> int:
+    return poseidon([ENTRY_TAG, leaf, issued_at + revoked_at * 2**64])
+
+
 def reveal_digest(mask: Sequence[int], masked: Sequence[int], triples: Sequence[tuple[int, int, int]]) -> int:
     if len(mask) != N_ATTR or len(masked) != N_ATTR:
         raise ValueError(f"mask and masked values take {N_ATTR} slots")
@@ -147,8 +159,9 @@ def zero_hashes() -> list[int]:
 class WireEntry:
     cred_def_id: str
     referents: tuple[str, ...]
-    root: int
-    proof: tuple[int, ...]
+    root: int = 0
+    proof: tuple[int, ...] = ()
+    revoked: bool = False
 
 
 @dataclass(frozen=True)
@@ -167,14 +180,22 @@ def _int(value: Any) -> int:
 def decode_wire(value: str) -> Wire:
     padded = value + "=" * (-len(value) % 4)
     data = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
-    if not isinstance(data, dict) or data.get("v") != 1 or not isinstance(data.get("entries"), list):
-        raise ValueError("not a v1 kanon_nonrev value")
-    tag_salt, tag = _int(data.get("tagSalt")), _int(data.get("presentationTag"))
+    if not isinstance(data, dict) or set(data) != _WIRE_KEYS or data["v"] != 2:
+        raise ValueError("not a v2 kanon_nonrev value")
+    if not isinstance(data["entries"], list) or not data["entries"]:
+        raise ValueError("a kanon_nonrev value has at least one entry")
+    tag_salt, tag = _int(data["tagSalt"]), _int(data["presentationTag"])
     entries: list[WireEntry] = []
     for e in data["entries"]:
         if not isinstance(e, dict) or not isinstance(e.get("credDefId"), str) or not isinstance(e.get("referents"), list):
             raise ValueError("malformed kanon_nonrev entry")
-        proof = e.get("proof")
+        referents = tuple(str(r) for r in e["referents"])
+        if set(e) == _REVOKED_KEYS and e["revoked"] is True:
+            entries.append(WireEntry(cred_def_id=e["credDefId"], referents=referents, revoked=True))
+            continue
+        if set(e) - _REPEATED_KEYS != _PROOF_KEYS:
+            raise ValueError("a kanon_nonrev entry is either a proof or revoked")
+        proof = e["proof"]
         if not isinstance(proof, list) or len(proof) != 8:
             raise ValueError("a kanon_nonrev proof has 8 words")
         if ("tagSalt" in e and e["tagSalt"] != data["tagSalt"]) or (
@@ -184,8 +205,8 @@ def decode_wire(value: str) -> Wire:
         entries.append(
             WireEntry(
                 cred_def_id=e["credDefId"],
-                referents=tuple(str(r) for r in e["referents"]),
-                root=_int(e.get("root")),
+                referents=referents,
+                root=_int(e["root"]),
                 proof=tuple(_int(w) for w in proof),
             )
         )

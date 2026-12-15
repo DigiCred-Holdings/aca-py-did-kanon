@@ -82,8 +82,9 @@ async def main() -> int:
     ok("VER-002 rejected a presentation without the kanon_nonrev referent")
 
     await service.batcher.revoke_cred_exs(profile, [holder.cred_ex_id])
-    assert await service.client.leaf_at(revocable.cred_def_id, record.index) == 0
-    ok("revoked by cred_ex_id, the leaf is 0 on chain")
+    entry = await service.client.entry_at(revocable.cred_def_id, record.index)
+    assert entry is not None and entry.revoked_at is not None and entry.issued_at <= entry.revoked_at
+    ok(f"revoked by cred_ex_id, the chain records {entry.revoked_at}")
 
     await service.close()
     await reader.close()

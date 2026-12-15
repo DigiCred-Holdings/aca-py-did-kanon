@@ -40,7 +40,7 @@ from did_kanon.v2_0.identifiers import (
     parse_object_id,
     uuid_to_bytes16,
 )
-from did_kanon.v2_0.revocation.encoding import DEPTH, MAX_INSERT, MAX_REVOKE, N_ATTR, REVOC_DEF_TYPE
+from did_kanon.v2_0.revocation.encoding import DEPTH, LIVE, MAX_INSERT, MAX_REVOKE, N_ATTR, NOW, REVOC_DEF_TYPE
 
 ZERO_BYTES16 = b"\x00" * 16
 ZERO_BYTES32 = b"\x00" * 32
@@ -65,6 +65,13 @@ class KanonSigner:
 class Resolved:
     value: dict[str, Any]
     metadata: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class RevocationEntry:
+    leaf: int
+    issued_at: int
+    revoked_at: Optional[int]
 
 
 def new_uuid() -> str:
@@ -349,14 +356,17 @@ class KanonClient:
         }
         return Resolved(value, {"kanon": {"vdr": p.vdr, "vdrActive": active}})
 
-    async def leaf_at(self, cred_def_id: str, index: int, at: Optional[Head] = None) -> int:
+    async def entry_at(self, cred_def_id: str, index: int, at: Optional[Head] = None) -> Optional[RevocationEntry]:
+        """None when the node has no leaf at `index`. A revoked entry keeps its leaf."""
         p = _object(cred_def_id, "CLAIM_DEF")
         contracts = await self._chain.vdr(p.vdr)
-        return int(
-            await self._rev_read(
-                contracts, "leafAt", uuid_to_bytes16(p.org_uuid), uuid_to_bytes16(p.object_uuid), index, at=at
-            )
+        entry = await self._rev_read(
+            contracts, "entryAt", uuid_to_bytes16(p.org_uuid), uuid_to_bytes16(p.object_uuid), index, at=at
         )
+        if int(entry.leaf) == 0:
+            return None
+        revoked_at = int(entry.revokedAt)
+        return RevocationEntry(int(entry.leaf), int(entry.issuedAt), None if revoked_at == LIVE else revoked_at)
 
     async def leaf_index_of(self, cred_def_id: str, leaf: int, at: Optional[Head] = None) -> Optional[int]:
         """The index `leaf` was inserted at, None when it is not on chain. Works in every status and while paused."""
@@ -380,17 +390,18 @@ class KanonClient:
         presentation_tag: int,
         tag_salt: int,
         at: Head,
+        as_of: int = NOW,
     ) -> int:
         p = _object(cred_def_id, "CLAIM_DEF")
         contracts = await self._chain.vdr(p.vdr)
-        args = (list(proof), root, nonce, reveal_digest, presentation_tag, tag_salt)
+        statement = (list(proof), root, nonce, reveal_digest, presentation_tag, tag_salt)
         return int(
             await self._rev_read(
                 contracts,
-                "verifyNonRevocation",
+                "verifyNonRevocation" if as_of == NOW else "verifyNonRevocationAt",
                 uuid_to_bytes16(p.org_uuid),
                 uuid_to_bytes16(p.object_uuid),
-                args,
+                *((statement,) if as_of == NOW else (as_of, statement)),
                 at=at,
                 gas=VERIFY_GAS,
             )

@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 LOGGER = logging.getLogger(__name__)
 
 WEBHOOK_EVENT = "acapy::webhook::kanon_revocation"
-FLUSH_AT = 200
+FLUSH_AT = MAX_INSERT
 MAX_BACKOFF_S = 300.0
 BLOCKED = "insert unconfirmed and writes refused, retry the revoke"
 CAPACITY = 1 << DEPTH
@@ -168,7 +168,7 @@ class KanonLeafBatcher:
                 if err.error_name != "DuplicateLeaf" or err.revert is None:
                     raise
                 leaf, index = (int(a) for a in err.revert.args)
-                # Never read leafAt here: an unpinned read can lag the node that reverted and see a live leaf as 0.
+                # Never read entryAt here: an unpinned read can lag the node that reverted and miss the leaf.
                 await self._settle(profile, cred_def_id, pending.pop(leaf), index, None)
                 continue
             for leaf, record in pending.items():
@@ -268,7 +268,7 @@ class KanonLeafBatcher:
     async def _resolve_unconfirmed(
         self, profile: Profile, cred_def_id: str, records: Sequence[KanonLeafRecord]
     ) -> tuple[list[KanonLeafRecord], list[KanonLeafRecord]]:
-        """Index the leaves an insert may have put on chain, so revoke can zero them. Returns (on chain, blocked).
+        """Index the leaves an insert may have put on chain, so revoke can reach them. Returns (on chain, blocked).
 
         Every record gets a leafIndexOf read. A flagged leaf not found yet may still sit in a pending insert, so it
         is inserted here: the pending tx mines first (lower nonce) and this one hits DuplicateLeaf, or the pending
@@ -328,7 +328,7 @@ class KanonLeafBatcher:
     ) -> None:
         """Store where a leaf landed. Never turns a revoked record active: a revoke that raced the insert
         (another process, or a revoke while the receipt was outstanding) gets the new index revoked now.
-        A revoke of a leaf that is already zero is a no-op on chain."""
+        A revoke of a leaf that is already revoked is a no-op on chain."""
         async with self.lock(profile, cred_def_id):
             await self._settle_locked(profile, cred_def_id, record, index, tx_hash)
 
@@ -397,7 +397,8 @@ class KanonLeafBatcher:
         on_chain, blocked = await self._resolve_unconfirmed(profile, cred_def_id, unsure)
         late = [r for r in records if r.state == "revoked" and r.index is not None and r not in on_chain]
         for record in late:
-            if await client.leaf_at(cred_def_id, int(str(record.index))) != 0:
+            entry = await client.entry_at(cred_def_id, int(str(record.index)))
+            if entry is None or entry.revoked_at is None:
                 on_chain.append(record)
         async with profile.session() as session:
             for record in records:

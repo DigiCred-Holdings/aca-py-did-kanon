@@ -191,7 +191,7 @@ async def test_registered_objects_resolve(harness: Harness, issued: IssuerObject
         "revRegId": issued.rev_reg_def_id,
         "type": "KANON_NONREV_V2",
         "registry": harness.deployment["vdrs"][harness.vdr]["revocationRegistry"],
-        "circuit": 1,
+        "circuit": 2,
         "depth": 24,
         "graceSeconds": 60,
     }

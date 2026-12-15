@@ -3,22 +3,26 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Mapping, Optional, Sequence
 
 from did_kanon.v2_0.client import KanonClient
 from did_kanon.v2_0.contracts.chain import MAX_HEAD_LAG_SECONDS, Head
+from did_kanon.v2_0.converters import iso8601
 from did_kanon.v2_0.errors import KanonError
 from did_kanon.v2_0.identifiers import parse_did
 from did_kanon.v2_0.revocation.encoding import (
     N_ATTR,
+    NOW,
     REFERENT,
     KanonBindingMismatch,
     KanonUnbindable,
     decode_wire,
     felt,
     map_predicate,
+    normalize_attr,
     reveal_digest,
     slot_of,
     slots,
@@ -26,21 +30,31 @@ from did_kanon.v2_0.revocation.encoding import (
 from did_kanon.v2_0.revocation.poseidon import P
 
 VER002_MESSAGE_PREFIX = "kanon_ver002"
+STATUS_MESSAGE_PREFIX = "kanon_nonrev_status"
 STALE_RETRY_SECONDS = 6.0
 STALE_RETRY_POLL_SECONDS = 0.5
 RESULT_OK = 0
 RESULT_ROOT_NOT_ACCEPTED = 4
+RESULT_INVALID_AS_OF = 7
 
 MISSING = "kanon_rev_missing"
+REQUEST = "kanon_rev_request"
 UNBINDABLE = "kanon_rev_unbindable"
 BINDING = "kanon_rev_binding"
 RPC = "kanon_rev_rpc"
 STALE = "kanon_rev_stale"
+AS_OF = "kanon_rev_as_of"
 INVALID = "kanon_rev_invalid"
 PAST_DATE = "kanon_rev_past_date"
+REVOKED = "kanon_revoked"
 VER001 = "ver001"
 
+# No cred def to name: the request asked about a date and nothing revocable was checked.
+NO_CRED_DEF = "-"
+_RETRIED = {RESULT_ROOT_NOT_ACCEPTED: STALE, RESULT_INVALID_AS_OF: AS_OF}
+
 PAST_DATE_GRACE_SECONDS = 60
+_DATED_NAME_RE = re.compile("kanon_nonrev_at:([1-9][0-9]{0,11})")
 _REQUEST_SECTIONS = ("requested_attributes", "requested_predicates")
 
 _SUB_PROOF_SECTIONS = ("revealed_attrs", "revealed_attr_groups", "unrevealed_attrs", "predicates")
@@ -56,10 +70,16 @@ class Ver002Result:
         return not self.failures
 
     def notes(self) -> list[str]:
-        return [f"{VER002_MESSAGE_PREFIX}::{reason}::{cred_def_id}" for reason, cred_def_id in self.failures]
+        """One note per failure, kanon_revoked last because it is the headline only when nothing else failed."""
+        notes = [f"{VER002_MESSAGE_PREFIX}::{reason}::{cred_def_id}" for reason, cred_def_id in self.failures]
+        return sorted(notes, key=is_revoked_note)
 
     def serialize(self) -> dict[str, Any]:
         return {"ok": self.ok, "checked": self.checked, "failures": self.notes()}
+
+
+def is_revoked_note(note: str) -> bool:
+    return note.startswith(f"{VER002_MESSAGE_PREFIX}::{REVOKED}::")
 
 
 def head_lag_failure(head: Head, now: Callable[[], float] = time.time) -> Optional[str]:
@@ -108,9 +128,84 @@ def statement_digest(
     return reveal_digest(mask, masked, triples)
 
 
-def _has_referent(pres_req: Mapping[str, Any]) -> bool:
-    spec = (pres_req.get("requested_attributes") or {}).get(REFERENT)
-    return isinstance(spec, dict) and spec.get("name") == REFERENT and not spec.get("restrictions")
+def _as_of_from_name(name: Any) -> Optional[int]:
+    if name == REFERENT:
+        return NOW
+    dated = _DATED_NAME_RE.fullmatch(name) if isinstance(name, str) else None
+    return int(dated[1]) if dated else None
+
+
+def request_as_of(pres_req: Mapping[str, Any]) -> Optional[int]:
+    """The moment `kanon_nonrev` asks about: NOW, unix seconds, or None without the referent. Raises ValueError for
+    any other shape, and for a kanon_nonrev name anywhere else in the request."""
+    as_of = None
+    for section in _REQUEST_SECTIONS:
+        for referent, item in (pres_req.get(section) or {}).items():
+            spec = item if isinstance(item, dict) else {}
+            if section == "requested_attributes" and referent == REFERENT:
+                name = spec.get("name")
+                as_of = _as_of_from_name(name)
+                if as_of is None or spec not in ({"name": name}, {"name": name, "restrictions": []}):
+                    raise ValueError(
+                        f'{REFERENT} must be {{"name": "{REFERENT}"}} or {{"name": "{REFERENT}_at:<unix seconds>"}} '
+                        "and nothing else"
+                    )
+                continue
+            names = [spec.get("name"), *(spec.get("names") or [])]
+            if any(isinstance(n, str) and normalize_attr(n).startswith(REFERENT) for n in names):
+                raise ValueError(f"{section}.{referent} has a name reserved for requested_attributes.{REFERENT}")
+    return as_of
+
+
+def shared_as_revoked(pres_req: Mapping[str, Any], pres: Mapping[str, Any]) -> bool:
+    """Whether the holder answered a request about now with a revoked entry. Needs no chain, so it also holds when
+    the checks stopped before they read the entry."""
+    value = ((pres.get("requested_proof") or {}).get("self_attested_attrs") or {}).get(REFERENT)
+    try:
+        return request_as_of(pres_req) == NOW and any(e.revoked for e in decode_wire(value).entries)
+    except (ValueError, TypeError):
+        return False
+
+
+def unchecked(pres_req: Mapping[str, Any]) -> Ver002Result:
+    """The result when no revocable did:kanon credential was presented. Only a request about now can pass."""
+    try:
+        as_of = request_as_of(pres_req)
+    except ValueError:
+        return Ver002Result(failures=[(REQUEST, NO_CRED_DEF)])
+    return Ver002Result(failures=[] if as_of in (None, NOW) else [(MISSING, NO_CRED_DEF)])
+
+
+def _moment(as_of: int) -> str:
+    try:
+        return iso8601(as_of)
+    except (ValueError, OverflowError):
+        return f"unix time {as_of}"
+
+
+def non_revocation_status(pres_req: Mapping[str, Any], result: Ver002Result, proven: bool) -> dict[str, Any]:
+    """What to show for the request. `proven` is whether the AnonCreds proof and VER-001 passed."""
+    try:
+        as_of = request_as_of(pres_req)
+    except ValueError:
+        as_of = None
+    if as_of is None:
+        return {"mode": None, "as_of": None, "status": None}
+    passed = proven and result.ok and bool(result.checked)
+    if as_of != NOW:
+        text = "no revocation recorded as of" if passed else "could not confirm the status as of"
+        return {"mode": "dated", "as_of": as_of, "status": f"{text} {_moment(as_of)}"}
+    if passed:
+        return {"mode": "now", "as_of": None, "status": "not revoked now"}
+    only_revoked = proven and {reason for reason, _ in result.failures} == {REVOKED}
+    return {"mode": "now", "as_of": None, "status": "revoked" if only_revoked else None}
+
+
+def status_notes(pres_req: Mapping[str, Any], result: Ver002Result, proven: bool) -> list[str]:
+    shown = non_revocation_status(pres_req, result, proven)
+    if shown["status"] is None:
+        return []
+    return [f"{STATUS_MESSAGE_PREFIX}::{shown['mode']}::{shown['as_of'] or '-'}::{shown['status']}"]
 
 
 async def refuse_revocable(client: KanonClient, cred_def_ids: Sequence[str], head: Optional[Head] = None) -> Ver002Result:
@@ -152,7 +247,7 @@ async def check_non_revocation(
         if isinstance(cred_def_id, str) and cred_def_id.startswith("did:kanon:")
     ]
     if not kanon:
-        return result
+        return unchecked(pres_req)
     if head is None:
         try:
             head = await client.head()
@@ -170,7 +265,7 @@ async def check_non_revocation(
             targets.append((i, cred_def_id))
     result.checked = [cred_def_id for _, cred_def_id in targets]
     if not targets:
-        return result
+        return result if result.failures else unchecked(pres_req)
 
     def fail_all(reason: str) -> Ver002Result:
         result.failures.extend((reason, cred_def_id) for _, cred_def_id in targets)
@@ -180,7 +275,11 @@ async def check_non_revocation(
         return fail_all(RPC)
     requested_proof = pres.get("requested_proof") or {}
     value = (requested_proof.get("self_attested_attrs") or {}).get(REFERENT)
-    if not _has_referent(pres_req) or not isinstance(value, str):
+    try:
+        as_of = request_as_of(pres_req)
+    except ValueError:
+        return fail_all(REQUEST)
+    if as_of is None or not isinstance(value, str):
         return fail_all(MISSING)
     try:
         wire = decode_wire(value)
@@ -202,6 +301,9 @@ async def check_non_revocation(
             result.failures.append((MISSING, cred_def_id))
             continue
         entry = entries[0]
+        if entry.revoked:
+            result.failures.append((REVOKED if as_of == NOW else MISSING, cred_def_id))
+            continue
         try:
             slot_names = slots(await client.cred_def_attr_names(cred_def_id, at=head))
             digest = statement_digest(pres_req, requested_proof, index, slot_names)
@@ -217,33 +319,31 @@ async def check_non_revocation(
             continue
         calls.append((cred_def_id, (entry.proof, entry.root, nonce, digest, wire.presentation_tag, wire.tag_salt)))
 
-    codes = await _verify_all(client, calls, head)
-    if RESULT_ROOT_NOT_ACCEPTED in codes and may_retry:
+    codes = await _verify_all(client, calls, head, as_of)
+    if may_retry and any(code in _RETRIED for code in codes):
         newer = await _newer_head(client, head, now)
         if newer is not None:
-            codes = await _verify_all(client, calls, newer)
+            codes = await _verify_all(client, calls, newer, as_of)
             if authorize_at is not None and await authorize_at(newer):
                 result.failures.extend((VER001, cred_def_id) for cred_def_id, _ in calls)
                 return result
     for (cred_def_id, _), code in zip(calls, codes):
         if code is None:
             result.failures.append((RPC, cred_def_id))
-        elif code == RESULT_ROOT_NOT_ACCEPTED:
-            result.failures.append((STALE, cred_def_id))
         elif code != RESULT_OK:
-            result.failures.append((INVALID, cred_def_id))
+            result.failures.append((_RETRIED.get(code, INVALID), cred_def_id))
     return result
 
 
 async def _verify_all(
-    client: KanonClient, calls: Sequence[tuple[str, tuple[Any, ...]]], head: Head
+    client: KanonClient, calls: Sequence[tuple[str, tuple[Any, ...]]], head: Head, as_of: int
 ) -> list[Optional[int]]:
     codes: list[Optional[int]] = []
     for cred_def_id, (proof, root, nonce, digest, presentation_tag, tag_salt) in calls:
         try:
             codes.append(
                 await client.verify_non_revocation(
-                    cred_def_id, proof, root, nonce, digest, presentation_tag, tag_salt, head
+                    cred_def_id, proof, root, nonce, digest, presentation_tag, tag_salt, head, as_of
                 )
             )
         except KanonError:
@@ -295,8 +395,9 @@ def refuse_past_date(pres_req: Mapping[str, Any], now: Callable[[], float] = tim
             to = _past_date(pres_req, item, now())
             if to is not None:
                 raise ValueError(
-                    f"{section}.{referent} asks for non-revocation at a past date (non_revoked.to {to}). did:kanon can "
-                    "only prove that a credential is not revoked now, so leave non_revoked out"
+                    f"{section}.{referent} asks for non-revocation at a past date (non_revoked.to {to}). did:kanon "
+                    f"does not read non_revoked, so leave it out and ask with the name {REFERENT}_at:{to} under "
+                    f"requested_attributes.{REFERENT} (as_of on /did-kanon/v2/proof-request/prepare)"
                 )
 
 
@@ -320,11 +421,39 @@ def past_date_failures(
     return failures
 
 
-def prepare_proof_request(proof_request: Mapping[str, Any]) -> dict[str, Any]:
-    """Adds the kanon_nonrev referent VER-002 needs. CrMS calls this for every proof request."""
-    refuse_past_date(proof_request)
-    requested = dict(proof_request.get("requested_attributes") or {})
-    if REFERENT in requested and requested[REFERENT] != {"name": REFERENT}:
-        raise ValueError(f"requested_attributes.{REFERENT} is reserved for Kanon non-revocation")
-    requested[REFERENT] = {"name": REFERENT}
-    return {**proof_request, "requested_attributes": requested}
+def refuse_unusable(pres_req: Mapping[str, Any], now: Callable[[], float] = time.time) -> None:
+    """Raises ValueError when a verifier is about to send a request whose Kanon check can never answer what it asks."""
+    refuse_past_date(pres_req, now)
+    as_of = request_as_of(pres_req)
+    if as_of is not None and as_of != NOW and as_of >= int(now()):
+        raise ValueError(f"{REFERENT}_at:{as_of} is not in the past")
+
+
+def prepare_proof_request(
+    proof_request: Mapping[str, Any], as_of: Optional[int] = None, now: Callable[[], float] = time.time
+) -> dict[str, Any]:
+    """Adds the kanon_nonrev referent VER-002 needs. CrMS calls this for every proof request. `as_of` is the past
+    moment to ask about in unix seconds, left out it asks about now."""
+    name = REFERENT if as_of is None else f"{REFERENT}_at:{as_of}"
+    asked = _as_of_from_name(name)
+    if asked is None:
+        raise ValueError(f"as_of must be whole unix seconds above zero, got {as_of!r}")
+    if request_as_of(proof_request) not in (None, asked):
+        raise ValueError(f"requested_attributes.{REFERENT} already asks about another moment")
+    requested = {**(proof_request.get("requested_attributes") or {}), REFERENT: {"name": name}}
+    prepared = {**proof_request, "requested_attributes": requested}
+    refuse_unusable(prepared, now)
+    return prepared
+
+
+def answer_proposal(proposal: Mapping[str, Any], now: Callable[[], float] = time.time) -> dict[str, Any]:
+    """The request a verifier sends for a holder's proposal. The holder's kanon_nonrev is dropped for our own, which
+    asks about now."""
+    attributes = dict(proposal.get("requested_attributes") or {})
+    dropped = attributes.pop(REFERENT, None)
+    request = {**proposal, "requested_attributes": attributes}
+    items = [*attributes.values(), *(proposal.get("requested_predicates") or {}).values()]
+    if dropped is None and not any(isinstance(item, dict) and _names_kanon(item) for item in items):
+        refuse_unusable(request, now)
+        return request
+    return prepare_proof_request(request, now=now)

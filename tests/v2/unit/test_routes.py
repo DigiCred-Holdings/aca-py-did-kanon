@@ -17,7 +17,7 @@ from eth_account import Account
 from eth_utils import keccak
 
 from did_kanon.v2_0 import routes
-from did_kanon.v2_0.client import Resolved
+from did_kanon.v2_0.client import Resolved, RevocationEntry
 from did_kanon.v2_0.config import KanonV2Config
 from did_kanon.v2_0.contracts.chain import TxResult
 from did_kanon.v2_0.converters import did_document_to_struct
@@ -151,6 +151,19 @@ async def test_revocation_status_unknown(service: KanonService) -> None:
     assert resp.status == 404
 
 
+async def test_prepare_proof_request_route_with_a_date(service: KanonService) -> None:
+    async def prepare(as_of: Any) -> web.Response:
+        sent = {"proof_request": {"nonce": "1", "requested_attributes": {}}, "as_of": as_of}
+        return await routes.prepare_proof_request_route(FakeRequest(await make_context(service), sent))
+
+    resp = await prepare(1_700_000_000)
+    asked = body(resp)["proof_request"]["requested_attributes"]["kanon_nonrev"]
+    assert resp.status == 200 and asked == {"name": "kanon_nonrev_at:1700000000"}
+    for bad in ("1700000000", 1.5, 0, True, 999_999_999_999):
+        resp = await prepare(bad)
+        assert resp.status == 400 and body(resp)["error"] == "writeRejected"
+
+
 async def test_prepare_proof_request_route(service: KanonService) -> None:
     req = {"nonce": "1", "name": "n", "version": "1", "requested_attributes": {}, "requested_predicates": {}}
     resp = await routes.prepare_proof_request_route(FakeRequest(await make_context(service), {"proof_request": req}))
@@ -174,12 +187,13 @@ class _PresEx:
     def __init__(self, verified: Optional[str], anoncreds: bool = True) -> None:
         self.pres_ex_id = "pe-1"
         self.verified = verified
+        self.verified_msgs: list[str] = []
         self.created_at = "2026-01-01T00:00:00Z"
         self.pres = _Attached({"identifiers": []} if anoncreds else None)
         self.pres_request = _Attached({"nonce": "1"} if anoncreds else None)
 
 
-def _check_route(service: KanonService, monkeypatch: pytest.MonkeyPatch, record: Any, ver002_ok: bool) -> None:
+def _check_route(service: KanonService, monkeypatch: pytest.MonkeyPatch, record: Any, ver002_ok: bool, reason: str = "kanon_rev_stale") -> None:
     from did_kanon.v2_0.anoncreds.verifier import Ver001Result
     from did_kanon.v2_0.contracts.chain import Head
     from did_kanon.v2_0.revocation.verifier import Ver002Result
@@ -197,7 +211,7 @@ def _check_route(service: KanonService, monkeypatch: pytest.MonkeyPatch, record:
 
     async def ver002(client: Any, req: Any, pres: Any, head: Any = None, authorize_at: Any = None) -> Ver002Result:
         assert callable(authorize_at)
-        return Ver002Result(checked=["c"], failures=[] if ver002_ok else [("kanon_rev_stale", "c")])
+        return Ver002Result(checked=["c"], failures=[] if ver002_ok else [(reason, "c")])
 
     monkeypatch.setattr(routes.V20PresExRecord, "retrieve_by_id", retrieve)
     monkeypatch.setattr(service.client, "head", head)
@@ -229,6 +243,53 @@ async def test_check_route_reports_a_past_date(service: KanonService, monkeypatc
     out = body(await routes.check_presentation_route(FakeRequest(await make_context(service), pres_ex_id="pe-1")))
     assert out["ok"] is False
     assert out["ver002"]["failures"] == [f"kanon_ver002::kanon_rev_past_date::{cred_def_id}"]
+
+
+CHECK_AS_OF = 1780272000
+
+
+@pytest.mark.parametrize(
+    "name,verified,reason,shown",
+    [
+        ("kanon_nonrev", "true", None, ("now", None, "not revoked now")),
+        ("kanon_nonrev", "false", "kanon_revoked", ("now", None, "revoked")),
+        ("kanon_nonrev", "true", "kanon_rev_stale", ("now", None, None)),
+        (f"kanon_nonrev_at:{CHECK_AS_OF}", "true", None, ("dated", CHECK_AS_OF, "no revocation recorded as of 2026-06-01T00:00:00Z")),
+        (
+            f"kanon_nonrev_at:{CHECK_AS_OF}",
+            "false",
+            None,
+            ("dated", CHECK_AS_OF, "could not confirm the status as of 2026-06-01T00:00:00Z"),
+        ),
+        (
+            f"kanon_nonrev_at:{CHECK_AS_OF}",
+            "true",
+            "kanon_rev_invalid",
+            ("dated", CHECK_AS_OF, "could not confirm the status as of 2026-06-01T00:00:00Z"),
+        ),
+    ],
+)
+async def test_check_route_shows_mode_date_and_wording(
+    service: KanonService, monkeypatch: pytest.MonkeyPatch, name: str, verified: str, reason: Optional[str], shown: Any
+) -> None:
+    record = _PresEx(verified)
+    record.pres_request = _Attached({"nonce": "1", "requested_attributes": {"kanon_nonrev": {"name": name}}})
+    if reason == "kanon_revoked":
+        record.verified_msgs = ["kanon_ver002::kanon_revoked::c"]
+    _check_route(service, monkeypatch, record, reason is None, reason or "")
+    out = body(await routes.check_presentation_route(FakeRequest(await make_context(service), pres_ex_id="pe-1")))
+    assert (out["mode"], out["as_of"], out["status"]) == shown
+    assert out["ok"] is (verified == "true" and reason is None)
+
+
+async def test_check_route_does_not_show_revoked_before_the_anoncreds_proof_passed(
+    service: KanonService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    record = _PresEx("false")
+    record.pres_request = _Attached({"nonce": "1", "requested_attributes": {"kanon_nonrev": {"name": "kanon_nonrev"}}})
+    _check_route(service, monkeypatch, record, False, "kanon_revoked")
+    out = body(await routes.check_presentation_route(FakeRequest(await make_context(service), pres_ex_id="pe-1")))
+    assert out["ok"] is False and out["status"] is None
 
 
 async def test_f38_check_route_refuses_indy_presentations(service: KanonService, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -417,60 +478,52 @@ async def test_get_org_never_loads_the_private_key(monkeypatch: pytest.MonkeyPat
 
 
 async def _status_with_chain(
-    service: KanonService, monkeypatch: pytest.MonkeyPatch, leaf_at: int, found: Optional[int]
-) -> tuple[dict[str, Any], list[Any]]:
+    service: KanonService, monkeypatch: pytest.MonkeyPatch, entry: Optional[RevocationEntry]
+) -> dict[str, Any]:
     from did_kanon.v2_0.revocation.records import KanonLeafRecord
 
     context = await make_context(service)
     async with context.profile.session() as session:
-        await KanonLeafRecord(cred_ex_id="cx", cred_def_id="cd", state="active", leaf="7", index=3).save(session)
+        await KanonLeafRecord(cred_ex_id="cx", cred_def_id="cd", state="revoked", leaf="7", index=3).save(session)
     head = object()
-    seen: list[Any] = []
 
     async def get_head() -> Any:
         return head
 
-    async def get_leaf(cred_def_id: str, index: int, at: Any = None) -> int:
-        seen.append(at)
-        return leaf_at
-
-    async def get_index(cred_def_id: str, leaf: int, at: Any = None) -> Optional[int]:
-        seen.append(at)
-        assert leaf == 7
-        return found
+    async def get_entry(cred_def_id: str, index: int, at: Any = None) -> Optional[RevocationEntry]:
+        assert (cred_def_id, index, at) == ("cd", 3, head)
+        return entry
 
     monkeypatch.setattr(service.client, "head", get_head)
-    monkeypatch.setattr(service.client, "leaf_at", get_leaf)
-    monkeypatch.setattr(service.client, "leaf_index_of", get_index)
+    monkeypatch.setattr(service.client, "entry_at", get_entry)
     monkeypatch.setattr(service.listener, "ensure_resumed", lambda profile: _noop())
-    resp = await routes.revocation_status(FakeRequest(context, cred_ex_id="cx"))
-    return body(resp), [s is head for s in seen]
+    return body(await routes.revocation_status(FakeRequest(context, cred_ex_id="cx")))
 
 
 async def _noop() -> None:
     return None
 
 
-async def test_revocation_status_unknown_until_the_node_has_the_insert(
-    service: KanonService, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "entry,issued_at,revoked_at",
+    [
+        (RevocationEntry(leaf=7, issued_at=100, revoked_at=200), 100, 200),
+        (RevocationEntry(leaf=7, issued_at=100, revoked_at=None), 100, None),
+        (None, None, None),
+        (RevocationEntry(leaf=8, issued_at=100, revoked_at=200), None, None),
+    ],
+    ids=["revoked", "live", "node-without-the-insert", "another-leaf"],
+)
+async def test_revocation_status_shows_the_dates_on_chain(
+    service: KanonService,
+    monkeypatch: pytest.MonkeyPatch,
+    entry: Optional[RevocationEntry],
+    issued_at: Optional[int],
+    revoked_at: Optional[int],
 ) -> None:
-    out, pinned = await _status_with_chain(service, monkeypatch, leaf_at=0, found=None)
-    assert out["onChainLeafIsZero"] is None and out["state"] == "active"
-    assert pinned == [True, True]
-
-
-async def test_revocation_status_zero_leaf_is_revoked_when_the_insert_is_on_chain(
-    service: KanonService, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    out, pinned = await _status_with_chain(service, monkeypatch, leaf_at=0, found=3)
-    assert out["onChainLeafIsZero"] is True
-    assert pinned == [True, True]
-
-
-async def test_revocation_status_live_leaf(service: KanonService, monkeypatch: pytest.MonkeyPatch) -> None:
-    out, pinned = await _status_with_chain(service, monkeypatch, leaf_at=7, found=None)
-    assert out["onChainLeafIsZero"] is False
-    assert pinned == [True]
+    out = await _status_with_chain(service, monkeypatch, entry)
+    assert (out["issued_at"], out["revoked_at"]) == (issued_at, revoked_at)
+    assert out["state"] == "revoked" and out["index"] == 3
 
 
 async def _did_context(service: KanonService) -> AdminRequestContext:

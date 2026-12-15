@@ -171,6 +171,9 @@ class Harness:
         receipt = w3.eth.wait_for_transaction_receipt(w3.eth.send_raw_transaction(pauser.sign_transaction(tx).raw_transaction))
         assert receipt["status"] == 1
 
+    def next_block_at(self, timestamp: int) -> None:
+        self._w3().provider.make_request("evm_setNextBlockTimestamp", [timestamp])  # type: ignore[arg-type]
+
     def mine(self, seconds: int = 0) -> None:
         w3 = self._w3()
         if seconds:

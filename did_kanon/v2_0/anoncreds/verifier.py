@@ -6,7 +6,8 @@ wrappers around `AnonCredsVerifier.verify_presentation` and `verify_presentation
 DataIntegrityProof path), installed at plugin setup, and are also exposed as an admin route.
 
 `AnonCredsVerifier.non_revoc_intervals` drops `non_revoked` for did:kanon, so a past date is refused
-around it: when the request is created and, against the exchange's creation time, in the handler.
+around it: when the request is created and, against the exchange's creation time, in the handler. The
+same places check the shape and the date of `kanon_nonrev`, and keep a holder's proposal from setting it.
 """
 
 from __future__ import annotations
@@ -20,13 +21,21 @@ from did_kanon.v2_0.client import KanonClient
 from did_kanon.v2_0.contracts.chain import Head
 from did_kanon.v2_0.errors import KanonError, KanonNotFound
 from did_kanon.v2_0.identifiers import parse_object_id
+from did_kanon.v2_0.revocation.encoding import NOW, REFERENT
 from did_kanon.v2_0.revocation.verifier import (
+    STATUS_MESSAGE_PREFIX,
     Ver002Result,
+    answer_proposal,
     check_non_revocation,
     head_lag_failure,
+    is_revoked_note,
     past_date_failures,
-    refuse_past_date,
     refuse_revocable,
+    refuse_unusable,
+    request_as_of,
+    shared_as_revoked,
+    status_notes,
+    unchecked,
 )
 
 LOGGER = logging.getLogger(__name__)
@@ -183,17 +192,22 @@ def _notes(ver001: Ver001Result) -> list[str]:
     return [f"{VER001_MESSAGE_PREFIX}::{failure}" for failure in ver001.failures]
 
 
+def _unchecked_notes(pres_req: dict[str, Any]) -> tuple[list[str], list[str]]:
+    result = unchecked(pres_req)
+    return result.notes(), status_notes(pres_req, result, proven=True)
+
+
 async def kanon_notes(
     client: KanonClient, pres_req: dict[str, Any], pres: dict[str, Any], now: Callable[[], float] = time.time
-) -> list[str]:
-    """VER-001 and VER-002 at one head, read once per presentation."""
+) -> tuple[list[str], list[str]]:
+    """VER-001 and VER-002 at one head, read once per presentation. Returns (failures, status line to show)."""
     pairs = presentation_pairs(pres)
     if not kanon_pairs(pairs):
-        return []
+        return _unchecked_notes(pres_req)
     try:
         head = await client.head()
     except KanonError as err:
-        return _notes(_head_failed(kanon_pairs(pairs), err))
+        return _notes(_head_failed(kanon_pairs(pairs), err)), status_notes(pres_req, Ver002Result(), proven=False)
     try:
         ver001 = await check_pairs(client, pairs, head, now)
     except Exception as err:
@@ -201,17 +215,14 @@ async def kanon_notes(
         ver001 = Ver001Result(failures=[f"check errored: {type(err).__name__}"])
     notes = _notes(ver001)
     try:
-        notes.extend(
-            (
-                await check_non_revocation(
-                    client, pres_req, pres, now=now, head=head, authorize_at=authorizer(client, pairs, now)
-                )
-            ).notes()
+        ver002 = await check_non_revocation(
+            client, pres_req, pres, now=now, head=head, authorize_at=authorizer(client, pairs, now)
         )
     except Exception as err:
         LOGGER.exception("did:kanon: VER-002 check errored, rejecting")
         notes.append(f"kanon_ver002::check errored: {type(err).__name__}")
-    return notes
+        return notes, status_notes(pres_req, Ver002Result(), proven=False)
+    return [*notes, *ver002.notes()], status_notes(pres_req, ver002, proven=ver001.ok)
 
 
 async def kanon_w3c_notes(client: KanonClient, pairs: Sequence[Pair], now: Callable[[], float] = time.time) -> list[str]:
@@ -253,7 +264,7 @@ def install_verifier_hook(client_of: Callable[[Any], Optional[tuple[KanonClient,
     `client_of(profile)` returns (client, ver001 mode) or None.
     """
     _install_w3c_hook(client_of)
-    _install_past_date_hooks(client_of)
+    _install_request_hooks(client_of)
     from acapy_agent.anoncreds.verifier import AnonCredsVerifier
 
     if getattr(AnonCredsVerifier.verify_presentation, _PATCH_FLAG, False):
@@ -271,22 +282,27 @@ def install_verifier_hook(client_of: Callable[[Any], Optional[tuple[KanonClient,
     ) -> tuple[bool, list[str]]:
         verified, msgs = await original(self, pres_req, pres, schemas, credential_definitions, rev_reg_defs, rev_lists)
         if not verified:
-            return verified, msgs
+            return verified, [*msgs, *status_notes(pres_req, Ver002Result(), proven=False)]
         bound = client_of(self.profile)
-        if bound is None:
-            if not kanon_pairs(presentation_pairs(pres)):
-                return verified, msgs
+        mode = "reject"
+        if bound is not None:
+            client, mode = bound
+            notes, status = await kanon_notes(client, pres_req, pres)
+        elif kanon_pairs(presentation_pairs(pres)):
             LOGGER.error("did:kanon: %s, rejecting a did:kanon presentation", NOT_CONFIGURED)
-            return False, [*msgs, f"{VER001_MESSAGE_PREFIX}::{NOT_CONFIGURED}"]
-        client, mode = bound
-        notes = await kanon_notes(client, pres_req, pres)
+            notes = [f"{VER001_MESSAGE_PREFIX}::{NOT_CONFIGURED}"]
+            status = status_notes(pres_req, Ver002Result(), proven=False)
+        else:
+            notes, status = _unchecked_notes(pres_req)
+        msgs = [*msgs, *notes, *status]
         if not notes:
             return verified, msgs
-        if mode == "warn":
+        # kanon_revoked is the holder's own statement, so no mode may accept it.
+        if mode == "warn" and not shared_as_revoked(pres_req, pres):
             LOGGER.warning("did:kanon: VER-001/VER-002 relaxed to a warning: %s", notes)
-            return verified, [*msgs, *notes]
+            return verified, msgs
         LOGGER.info("did:kanon: VER-001/VER-002 rejected presentation: %s", notes)
-        return False, [*msgs, *notes]
+        return False, msgs
 
     setattr(verify_presentation, _PATCH_FLAG, True)
     AnonCredsVerifier.verify_presentation = verify_presentation
@@ -329,45 +345,67 @@ def _install_w3c_hook(client_of: Callable[[Any], Optional[tuple[KanonClient, str
     AnonCredsVerifier.verify_presentation_w3c = verify_presentation_w3c
 
 
-def _install_past_date_hooks(client_of: Callable[[Any], Optional[tuple[KanonClient, str]]]) -> None:
+def _install_request_hooks(client_of: Callable[[Any], Optional[tuple[KanonClient, str]]]) -> None:
     from acapy_agent.messaging.models.base import BaseModelError
     from acapy_agent.messaging.util import str_to_epoch
     from acapy_agent.protocols.present_proof.v2_0.formats.anoncreds.handler import AnonCredsPresExchangeHandler
+    from acapy_agent.protocols.present_proof.v2_0.formats.indy.handler import IndyPresExchangeHandler
     from acapy_agent.protocols.present_proof.v2_0.manager import V20PresManager
+    from acapy_agent.protocols.present_proof.v2_0.message_types import PRES_20_REQUEST
+    from acapy_agent.protocols.present_proof.v2_0.messages.pres_format import V20PresFormat
 
     if getattr(AnonCredsPresExchangeHandler.verify_pres, _PATCH_FLAG, False):
         return
     anoncreds = AnonCredsPresExchangeHandler.format
     original_free = V20PresManager.create_exchange_for_request
-    original_bound = V20PresManager.create_bound_request
+    original_bound = AnonCredsPresExchangeHandler.create_bound_request
+    original_indy_bound = IndyPresExchangeHandler.create_bound_request
     original_verify = AnonCredsPresExchangeHandler.verify_pres
 
-    def refuse(message: Any, now: Callable[[], float] = time.time) -> None:
-        try:
-            refuse_past_date(message.attachment(anoncreds) or {}, now)
-        except ValueError as err:
-            # The present-proof routes answer 400 with the reason for this error type.
-            raise BaseModelError(str(err)) from err
-
+    # The present-proof routes answer 400 with the reason for a BaseModelError.
     async def create_exchange_for_request(
         self: V20PresManager, connection_id: str, pres_request_message: Any, *args: Any, **kwargs: Any
     ) -> Any:
-        refuse(pres_request_message)
+        try:
+            refuse_unusable(pres_request_message.attachment(anoncreds) or {})
+            if request_as_of(pres_request_message.attachment(V20PresFormat.Format.INDY) or {}) not in (None, NOW):
+                raise ValueError("a kanon_nonrev date needs the anoncreds format, the indy format does not check it")
+        except ValueError as err:
+            raise BaseModelError(str(err)) from err
         return await original_free(self, connection_id, pres_request_message, *args, **kwargs)
 
-    async def create_bound_request(self: V20PresManager, pres_ex_record: Any, *args: Any, **kwargs: Any) -> Any:
-        refuse(pres_ex_record.pres_proposal, lambda: str_to_epoch(pres_ex_record.created_at))
-        return await original_bound(self, pres_ex_record, *args, **kwargs)
+    async def create_bound_request(
+        self: AnonCredsPresExchangeHandler, pres_ex_record: Any, *args: Any, **kwargs: Any
+    ) -> Any:
+        _, attach = await original_bound(self, pres_ex_record, *args, **kwargs)
+        try:
+            request = answer_proposal(attach.content, lambda: str_to_epoch(pres_ex_record.created_at))
+        except ValueError as err:
+            raise BaseModelError(str(err)) from err
+        return self.get_format_data(PRES_20_REQUEST, request)
+
+    async def create_indy_bound_request(
+        self: IndyPresExchangeHandler, pres_ex_record: Any, *args: Any, **kwargs: Any
+    ) -> Any:
+        _, attach = await original_indy_bound(self, pres_ex_record, *args, **kwargs)
+        request = attach.content
+        (request.get("requested_attributes") or {}).pop(REFERENT, None)
+        return self.get_format_data(PRES_20_REQUEST, request)
 
     async def verify_pres(self: AnonCredsPresExchangeHandler, pres_ex_record: Any) -> Any:
         pres_req = pres_ex_record.pres_request.attachment(anoncreds) or {}
         pres = pres_ex_record.pres.attachment(anoncreds) or {}
         requested_at = str_to_epoch(pres_ex_record.created_at)
-        notes = Ver002Result(failures=past_date_failures(pres_req, pres, requested_at)).notes()
+        past_date = Ver002Result(failures=past_date_failures(pres_req, pres, requested_at))
         record = await original_verify(self, pres_ex_record)
+        msgs, notes = list(record.verified_msgs or []), past_date.notes()
+        if notes:
+            msgs = [m for m in msgs if not m.startswith(STATUS_MESSAGE_PREFIX)]
+            msgs += [*notes, *status_notes(pres_req, past_date, proven=False)]
+        # ACA-Py shuffles the messages, and kanon_revoked has to come after every other failure.
+        record.verified_msgs = sorted(msgs, key=is_revoked_note)
         if not notes:
             return record
-        record.verified_msgs = [*(record.verified_msgs or []), *notes]
         bound = client_of(self.profile)
         if bound is not None and bound[1] == "warn":
             LOGGER.warning("did:kanon: VER-002 relaxed to a warning: %s", notes)
@@ -378,5 +416,6 @@ def _install_past_date_hooks(client_of: Callable[[Any], Optional[tuple[KanonClie
 
     setattr(verify_pres, _PATCH_FLAG, True)
     V20PresManager.create_exchange_for_request = create_exchange_for_request
-    V20PresManager.create_bound_request = create_bound_request
+    AnonCredsPresExchangeHandler.create_bound_request = create_bound_request
+    IndyPresExchangeHandler.create_bound_request = create_indy_bound_request
     AnonCredsPresExchangeHandler.verify_pres = verify_pres

@@ -8,7 +8,7 @@ import pytest
 
 from did_kanon.v2_0.revocation import encoding as enc
 from did_kanon.v2_0.revocation.poseidon import P, poseidon
-from did_kanon.v2_0.revocation.verifier import statement_digest, sub_proof_referents
+from did_kanon.v2_0.revocation.verifier import request_as_of, statement_digest, sub_proof_referents
 
 DATA = Path(__file__).resolve().parents[2] / "data" / "revocation-v2.json"
 SDK_COPY = Path(__file__).resolve().parents[5] / "sdk" / "test" / "vectors" / "revocation-v2.json"
@@ -30,7 +30,10 @@ def test_constants() -> None:
         "HOLDER_TAG": enc.HOLDER_TAG,
         "PTAG_TAG": enc.PTAG_TAG,
         "REVEAL_TAG": enc.REVEAL_TAG,
+        "ENTRY_TAG": enc.ENTRY_TAG,
     }
+    assert (c["maxInsert"], int(c["live"]), int(c["now"])) == (enc.MAX_INSERT, enc.LIVE, enc.NOW)
+    assert c["wireVersion"] == V["presentation"]["wire"]["object"]["v"] == 2
     assert c["predicateOps"] == {"NONE": enc.OP_NONE, "GE": enc.OP_GE, "LE": enc.OP_LE}
     assert int(c["i32Offset"]) == enc.I32_OFFSET
     assert c["entropyPrefix"] == enc.ENTROPY_PREFIX
@@ -43,6 +46,11 @@ def test_poseidon_t4_and_zero_hashes() -> None:
     zeros = enc.zero_hashes()
     assert [str(z) for z in zeros] == V["zeros"]
     assert str(zeros[enc.DEPTH]) == V["zeroRoot"]
+
+
+@pytest.mark.parametrize("case", V["entryHashes"])
+def test_entry_hash(case: dict[str, Any]) -> None:
+    assert str(enc.entry_hash(int(case["leaf"]), int(case["issuedAt"]), int(case["revokedAt"]))) == case["entry"]
 
 
 def test_poseidon_rejects_non_field_inputs() -> None:
@@ -127,8 +135,8 @@ def test_entropy_without_a_commitment(entropy: Any) -> None:
     assert enc.holder_commitment(entropy) is None
 
 
-def _root(leaves: dict[int, int], zeros: list[int]) -> int:
-    level = dict(leaves)
+def _root(entries: dict[int, tuple[int, int, int]], zeros: list[int]) -> int:
+    level = {index: enc.entry_hash(*entry) for index, entry in entries.items()}
     for depth in range(enc.DEPTH):
         parents: dict[int, int] = {}
         for index in {i >> 1 for i in level}:
@@ -141,16 +149,18 @@ def _root(leaves: dict[int, int], zeros: list[int]) -> int:
 
 def test_tree_steps() -> None:
     zeros = enc.zero_hashes()
-    leaves: dict[int, int] = {}
+    entries: dict[int, tuple[int, int, int]] = {}
     for step in V["tree"]["steps"]:
         if step["op"] == "insert":
             for offset, leaf in enumerate(step["leaves"]):
-                leaves[step["firstIndex"] + offset] = int(leaf)
+                entries[step["firstIndex"] + offset] = (int(leaf), step["time"], enc.LIVE)
         else:
             for index in step["indices"]:
-                leaves.pop(index, None)
-        assert str(_root(leaves, zeros)) == step["root"]
-    assert str(_root(leaves, zeros)) == V["tree"]["final"]["root"]
+                leaf, issued_at, revoked_at = entries[index]
+                if revoked_at == enc.LIVE:
+                    entries[index] = (leaf, issued_at, step["time"])
+        assert str(_root(entries, zeros)) == step["root"]
+    assert str(_root(entries, zeros)) == V["tree"]["final"]["root"]
 
 
 def test_presentation_digest() -> None:
@@ -168,7 +178,28 @@ def test_presentation_digest() -> None:
         pv["revealDigest"],
         pv["presentationTag"],
         pv["tagSalt"],
+        str(enc.NOW),
     ]
+
+
+def test_dated_presentation_digest() -> None:
+    pv = V["datedPresentation"]
+    digest = statement_digest(pv["proofRequest"], pv["requestedProof"], 0, V["slots"]["sorted"])
+    assert str(digest) == pv["revealDigest"]
+    assert pv["publicSignals"][-1] == pv["asOf"] == str(request_as_of(pv["proofRequest"]))
+
+
+@pytest.mark.parametrize("case", V["requestCases"]["valid"])
+def test_request_names(case: dict[str, Any]) -> None:
+    expected = enc.NOW if case["asOf"] is None else int(case["asOf"])
+    for spec in ({"name": case["name"]}, {"name": case["name"], "restrictions": []}):
+        assert request_as_of({"requested_attributes": {"kanon_nonrev": spec}}) == expected
+
+
+@pytest.mark.parametrize("name", V["requestCases"]["invalidNames"])
+def test_request_refuses_the_name(name: str) -> None:
+    with pytest.raises(ValueError):
+        request_as_of({"requested_attributes": {"kanon_nonrev": {"name": name}}})
 
 
 def test_wire_decodes() -> None:
@@ -178,13 +209,29 @@ def test_wire_decodes() -> None:
     assert decoded.tag_salt == int(obj["tagSalt"]) and decoded.presentation_tag == int(obj["presentationTag"])
     assert decoded.entries[0].cred_def_id == obj["entries"][0]["credDefId"]
     assert list(decoded.entries[0].referents) == obj["entries"][0]["referents"]
-    assert decoded.entries[0].proof == tuple(range(1, 9))
+    assert decoded.entries[0].proof == tuple(range(1, 9)) and not decoded.entries[0].revoked
+
+
+def test_wire_decodes_a_revoked_entry() -> None:
+    obj = V["wireCases"]["revoked"]["object"]
+    decoded = enc.decode_wire(V["wireCases"]["revoked"]["encoded"])
+    assert decoded.presentation_tag == int(obj["presentationTag"])
+    (entry,) = decoded.entries
+    assert entry.revoked and list(entry.referents) == obj["entries"][0]["referents"]
+
+
+@pytest.mark.parametrize("case", V["wireCases"]["invalid"], ids=lambda c: c["why"])
+def test_wire_refuses(case: dict[str, Any]) -> None:
+    with pytest.raises(ValueError):
+        enc.decode_wire(case["encoded"])
 
 
 @pytest.mark.parametrize(
     "mutate",
     [
-        lambda o: o.update(v=2),
+        lambda o: o.update(v="2"),
+        lambda o: o.pop("tagSalt"),
+        lambda o: o["entries"][0].update(revoked=None),
         lambda o: o.update(tagSalt=12),
         lambda o: o["entries"][0].update(proof=["1"] * 7),
         lambda o: o["entries"][0].update(root="-1"),

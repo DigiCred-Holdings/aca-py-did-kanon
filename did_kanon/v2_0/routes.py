@@ -26,7 +26,13 @@ from did_kanon.v2_0.did.registrar import KanonOrgDidRegistrar
 from did_kanon.v2_0.errors import KanonError, KanonNotFound, KanonWriteRejected, http_status_for
 from did_kanon.v2_0.identifiers import is_uuid_v4, parse_object_id
 from did_kanon.v2_0.revocation.records import KanonLeafRecord
-from did_kanon.v2_0.revocation.verifier import check_non_revocation, past_date_failures, prepare_proof_request
+from did_kanon.v2_0.revocation.verifier import (
+    check_non_revocation,
+    is_revoked_note,
+    non_revocation_status,
+    past_date_failures,
+    prepare_proof_request,
+)
 from did_kanon.v2_0.keys.provider import KanonKeyError, KanonKeyExistsError
 from did_kanon.v2_0.service import KanonService, tenant_ref_of
 
@@ -95,6 +101,7 @@ class RegistryMatchSchema(OpenAPISchema):
 
 class ProofRequestSchema(OpenAPISchema):
     proof_request = fields.Dict(required=True)
+    as_of = fields.Int(required=False, allow_none=True, strict=True)
 
 
 def _error(status: int, code: str, message: str) -> web.Response:
@@ -400,11 +407,14 @@ async def check_presentation_route(request: web.Request) -> web.Response:
         service.client, pres_req, pres, head=head, authorize_at=authorizer(service.client, presentation_pairs(pres))
     )
     ver002.failures.extend(past_date_failures(pres_req, pres, str_to_epoch(record.created_at)))
+    # A kanon_revoked note is only written after the AnonCreds proof passed.
+    cl_ok = record.verified == "true" or any(map(is_revoked_note, record.verified_msgs or []))
     return web.json_response(
         {
             "pres_ex_id": record.pres_ex_id,
             "ok": record.verified == "true" and ver001.ok and ver002.ok,
             "verified": record.verified,
+            **non_revocation_status(pres_req, ver002, proven=cl_ok and ver001.ok),
             "ver001": ver001.serialize(),
             "ver002": ver002.serialize(),
         }
@@ -466,17 +476,14 @@ async def reissue(request: web.Request) -> web.Response:
     return web.json_response(revoked[0].serialize())
 
 
-async def _on_chain_zero(service: KanonService, record: KanonLeafRecord) -> Optional[bool]:
-    if record.index is None:
-        return None
-    # Both reads at one head. leafAt is also 0 on a node that has not imported the insert yet, so that is None.
-    head = await service.client.head()
-    if await service.client.leaf_at(record.cred_def_id, record.index, at=head) != 0:
-        return False
-    if record.leaf is None:
-        return None
-    found = await service.client.leaf_index_of(record.cred_def_id, int(str(record.leaf)), at=head)
-    return True if found == record.index else None
+async def _chain_dates(service: KanonService, record: KanonLeafRecord) -> dict[str, Optional[int]]:
+    """Block times in unix seconds. Both are None while the node does not have this leaf."""
+    entry = None
+    if record.index is not None:
+        entry = await service.client.entry_at(record.cred_def_id, record.index, at=await service.client.head())
+    if entry is None or str(entry.leaf) != record.leaf:
+        return {"issued_at": None, "revoked_at": None}
+    return {"issued_at": entry.issued_at, "revoked_at": entry.revoked_at}
 
 
 @docs(tags=[TAG], summary="KNR-2 state of one issued credential")
@@ -490,7 +497,7 @@ async def revocation_status(request: web.Request) -> web.Response:
         record = await KanonLeafRecord.retrieve(session, request.match_info["cred_ex_id"])
     if record is None:
         raise KanonNotFound("no Kanon revocation record for this cred_ex_id")
-    on_chain_zero = await _on_chain_zero(service, record)
+    dates = await _chain_dates(service, record)
     return web.json_response(
         {
             "cred_ex_id": record.cred_ex_id,
@@ -501,7 +508,7 @@ async def revocation_status(request: web.Request) -> web.Response:
             "txs": record.txs,
             "error": record.error,
             "error_kind": record.error_kind,
-            "onChainLeafIsZero": on_chain_zero,
+            **dates,
         }
     )
 
@@ -520,16 +527,23 @@ async def revocation_registry(request: web.Request) -> web.Response:
     return web.json_response(await service.client.registry_of(object_id))
 
 
-@docs(tags=[TAG], summary="Add the kanon_nonrev referent that VER-002 requires to a proof request")
+@docs(
+    tags=[TAG],
+    summary="Add the kanon_nonrev referent that VER-002 requires to a proof request, for now or for a past as_of "
+    "in unix seconds",
+)
 @request_schema(ProofRequestSchema())
 @tenant_authentication
 @kanon_errors
 async def prepare_proof_request_route(request: web.Request) -> web.Response:
-    proof_request = (await _body(request)).get("proof_request")
+    body = await _body(request)
+    proof_request, as_of = body.get("proof_request"), body.get("as_of")
     if not isinstance(proof_request, dict):
         raise KanonWriteRejected("proof_request must be a JSON object")
+    if as_of is not None and not isinstance(as_of, int):
+        raise KanonWriteRejected("as_of must be a whole number of unix seconds")
     try:
-        return web.json_response({"proof_request": prepare_proof_request(proof_request)})
+        return web.json_response({"proof_request": prepare_proof_request(proof_request, as_of)})
     except ValueError as err:
         raise KanonWriteRejected(str(err)) from err
 

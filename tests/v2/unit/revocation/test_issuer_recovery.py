@@ -51,7 +51,7 @@ class HeldInsert:
         return result
 
 
-async def test_f41_raw_rpc_error_after_a_mined_insert_still_lets_revoke_zero_the_leaf(env: Env) -> None:
+async def test_f41_raw_rpc_error_after_a_mined_insert_still_lets_revoke_reach_the_leaf(env: Env) -> None:
     record = await issued(env)
     original = env.client.insert_leaves
 
@@ -68,7 +68,7 @@ async def test_f41_raw_rpc_error_after_a_mined_insert_still_lets_revoke_zero_the
     env.client.insert_leaves = original  # type: ignore[method-assign]
     (out,) = await env.batcher.revoke_cred_exs(env.profile, [record.cred_ex_id])
     assert (out.state, out.index) == ("revoked", 0) and out.txs
-    assert env.client.revokes == [[0]] and env.client.tree == [0]
+    assert env.client.revokes == [[0]] and env.client.revoked == {0}
 
 
 async def test_f41_a_flush_cancelled_after_the_send_leaves_the_record_flagged(env: Env) -> None:
@@ -86,7 +86,7 @@ async def test_f41_a_flush_cancelled_after_the_send_leaves_the_record_flagged(en
     restarted = KanonLeafBatcher(env.service, interval_s=3600)  # type: ignore[arg-type]
     (out,) = await restarted.revoke_cred_exs(env.profile, [record.cred_ex_id])
     assert (out.state, out.index) == ("revoked", 0)
-    assert env.client.revokes == [[0]] and env.client.tree == [0]
+    assert env.client.revokes == [[0]] and env.client.revoked == {0}
 
 
 async def test_f41_an_unflagged_queued_leaf_found_on_chain_is_revoked_too(env: Env) -> None:
@@ -113,7 +113,7 @@ async def test_f42_a_revoke_from_another_writer_during_the_receipt_wait_is_kept_
     await flush
     rec = await env.record(record.cred_ex_id)
     assert (rec.state, rec.index) == ("revoked", 0)
-    assert env.client.tree == [0]
+    assert env.client.revoked == {0}
 
 
 async def test_f42_settle_never_turns_a_revoked_record_active(env: Env) -> None:
@@ -131,7 +131,7 @@ async def test_f42_settle_never_turns_a_revoked_record_active(env: Env) -> None:
     await flush
     rec = await env.record(record.cred_ex_id)
     assert (rec.state, rec.index, rec.error) == ("revoked", 0, None)
-    assert env.client.revokes == [[0]] and env.client.tree == [0]
+    assert env.client.revokes == [[0]] and env.client.revoked == {0}
 
 
 async def test_f42_a_late_leaf_whose_revoke_failed_is_revoked_on_retry(env: Env) -> None:
@@ -144,7 +144,7 @@ async def test_f42_a_late_leaf_whose_revoke_failed_is_revoked_on_retry(env: Env)
         await rec.save(session)
     assert env.client.tree == [int(HOLDER["leaf"])]
     (out,) = await env.batcher.revoke_cred_exs(env.profile, [record.cred_ex_id])
-    assert out.state == "revoked" and env.client.revokes == [[0]] and env.client.tree == [0]
+    assert out.state == "revoked" and env.client.revokes == [[0]] and env.client.revoked == {0}
 
 
 async def test_f44_raw_error_keeps_the_batcher_task_alive_and_it_retries(env: Env) -> None:
@@ -313,4 +313,4 @@ async def test_f47_an_unconfirmed_leaf_blocked_by_a_refused_write_stays_retryabl
     monkeypatch.setattr(env.client, "insert_leaves", healthy)
     (retried,) = await env.batcher.revoke_cred_exs(env.profile, [lost.cred_ex_id])
     assert (retried.state, retried.index, retried.error, retried.insert_unconfirmed) == ("revoked", 1, None, False)
-    assert env.client.revokes == [[0], [1]] and env.client.tree == [0, 0]
+    assert env.client.revokes == [[0], [1]] and env.client.revoked == {0, 1}

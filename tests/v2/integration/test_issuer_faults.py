@@ -98,7 +98,7 @@ def after_send(method: str, times: int) -> Rule:
 
 
 @pytest.mark.parametrize("method", ["eth_getTransactionReceipt", "eth_getBlockByNumber"])
-async def test_f41_an_rpc_error_after_the_insert_was_sent_still_lets_revoke_zero_the_leaf(
+async def test_f41_an_rpc_error_after_the_insert_was_sent_still_lets_revoke_reach_the_leaf(
     harness: Harness, proxy: FaultProxy, method: str
 ) -> None:
     org = await new_org(harness, f"F41 issuer {method}")
@@ -120,7 +120,8 @@ async def test_f41_an_rpc_error_after_the_insert_was_sent_still_lets_revoke_zero
         (out,) = await org.service.batcher.revoke_cred_exs(org.profile, [holder.cred_ex_id])
         reg = await org.service.client.registry_of(objs.cred_def_id)
         assert (out.state, out.index) == ("revoked", 0) and out.txs
-        assert await org.service.client.leaf_at(objs.cred_def_id, 0) == 0 and reg["revokedCount"] == 1
+        entry = await org.service.client.entry_at(objs.cred_def_id, 0)
+        assert entry is not None and entry.leaf == leaf and entry.revoked_at and reg["revokedCount"] == 1
     finally:
         await org.service.close()
 
@@ -172,7 +173,8 @@ async def test_f42_a_second_writer_never_turns_a_revoked_record_active(harness: 
         rec = await leaf_record(org, holder.cred_ex_id)
         reg = await replica1.client.registry_of(objs.cred_def_id)
         assert out.state == "revoked" and (rec.state, rec.index) == ("revoked", 0)
-        assert await replica1.client.leaf_at(objs.cred_def_id, 0) == 0 and reg["revokedCount"] == 1
+        entry = await replica1.client.entry_at(objs.cred_def_id, 0)
+        assert entry is not None and entry.revoked_at and reg["revokedCount"] == 1
     finally:
         await replica1.close()
         await replica2.close()

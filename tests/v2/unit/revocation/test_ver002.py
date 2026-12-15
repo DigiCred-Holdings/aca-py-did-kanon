@@ -14,15 +14,21 @@ from did_kanon.v2_0.anoncreds import verifier as ver
 from did_kanon.v2_0.contracts.chain import Head
 from did_kanon.v2_0.errors import KanonInternalError
 from did_kanon.v2_0.revocation import verifier as v2
+from did_kanon.v2_0.revocation.encoding import NOW
 from did_kanon.v2_0.revocation.poseidon import P
 
 V: dict[str, Any] = json.loads((Path(__file__).resolve().parents[2] / "data" / "revocation-v2.json").read_text())
 PV = V["presentation"]
+DATED = V["datedPresentation"]
+AS_OF = int(DATED["asOf"])
 CRED_DEF = V["ids"]["credDefId"]
 REV_REG = V["ids"]["revRegDefId"]
 OTHER = CRED_DEF.replace("62c1c4a9", "05d74a90")
 ROOT = int(V["tree"]["final"]["root"])
 DIGEST = int(PV["revealDigest"])
+NOT_REVOKED = "kanon_nonrev_status::now::-::not revoked now"
+AS_OF_TIME = "2033-05-18T03:44:10Z"
+COULD_NOT_CONFIRM = f"kanon_nonrev_status::dated::{AS_OF}::could not confirm the status as of {AS_OF_TIME}"
 
 
 def wire(**top: Any) -> str:
@@ -62,6 +68,7 @@ class FakeClient:
         self.result = result
         self.head_lag = head_lag
         self.verify_calls: list[tuple[Any, ...]] = []
+        self.as_of: list[int] = []
         self.heads = 0
         self.read_blocks: list[Optional[int]] = []
 
@@ -80,7 +87,8 @@ class FakeClient:
         self.heads += 1
         return Head(number=77, timestamp=int(time.time() - self.head_lag))
 
-    async def verify_non_revocation(self, cred_def_id: str, proof: Any, root: int, nonce: int, digest: int, tag: int, salt: int, at: Head) -> int:
+    async def verify_non_revocation(self, cred_def_id: str, proof: Any, root: int, nonce: int, digest: int, tag: int, salt: int, at: Head, as_of: int) -> int:
+        self.as_of.append(as_of)
         self.verify_calls.append((cred_def_id, tuple(proof), root, nonce, digest, tag, salt, at.number))
         return self.result(digest, root)
 
@@ -122,6 +130,7 @@ async def test_ok_passes_contract_inputs_from_the_cl_statement() -> None:
         int(PV["tagSalt"]),
         77,
     )
+    assert client.as_of == [NOW]
 
 
 async def test_not_revocable_and_other_methods_are_skipped() -> None:
@@ -142,10 +151,38 @@ async def test_request_without_referent_is_missing() -> None:
     assert result.notes() == [f"kanon_ver002::kanon_rev_missing::{CRED_DEF}"]
 
 
-async def test_referent_with_restrictions_is_missing() -> None:
-    req = pres_req()
-    req["requested_attributes"]["kanon_nonrev"]["restrictions"] = [{"cred_def_id": CRED_DEF}]
-    assert reasons(await check(FakeClient(), req, presentation())) == [v2.MISSING]
+def malformed_requests() -> list[Any]:
+    def spec(value: Any) -> dict[str, Any]:
+        req = pres_req()
+        req["requested_attributes"]["kanon_nonrev"] = value
+        return req
+
+    def stray(section: str, item: dict[str, Any]) -> dict[str, Any]:
+        req = pres_req()
+        req[section]["stray"] = item
+        return req
+
+    return [
+        *(pytest.param(spec({"name": name}), id=repr(name)) for name in V["requestCases"]["invalidNames"]),
+        pytest.param(spec({"name": "kanon_nonrev", "restrictions": [{"cred_def_id": CRED_DEF}]}), id="restrictions"),
+        pytest.param(spec({"name": "kanon_nonrev", "non_revoked": {"to": 1}}), id="non_revoked"),
+        pytest.param(spec({"names": ["kanon_nonrev"]}), id="names"),
+        pytest.param(stray("requested_attributes", {"name": "Kanon _nonrev_at:5"}), id="stray-name"),
+        pytest.param(stray("requested_attributes", {"names": ["degree", "kanon_nonrev"]}), id="stray-names"),
+        pytest.param(stray("requested_predicates", {"name": "kanon_nonrev", "p_type": ">=", "p_value": 1}), id="stray-predicate"),
+    ]
+
+
+@pytest.mark.parametrize("req", malformed_requests())
+async def test_a_malformed_referent_is_our_own_bad_request(req: dict[str, Any]) -> None:
+    client = FakeClient()
+    result = await check(client, req, presentation())
+    assert result.notes() == [f"kanon_ver002::kanon_rev_request::{CRED_DEF}"]
+    assert client.verify_calls == []
+    with pytest.raises(ValueError):
+        v2.prepare_proof_request(req)
+    with pytest.raises(ValueError):
+        v2.refuse_unusable(req)
 
 
 async def test_presentation_without_value_is_missing() -> None:
@@ -297,7 +334,7 @@ async def test_hook_rejects_presentation_without_referent(stub_cl: None) -> None
 
 async def test_hook_accepts_bound_presentation(stub_cl: None) -> None:
     ok, msgs = await _hook(FakeClient(), "reject", pres_req(), presentation())
-    assert ok is True and msgs == []
+    assert ok is True and msgs == [NOT_REVOKED]
 
 
 async def test_hook_warn_mode_keeps_result(stub_cl: None) -> None:
@@ -369,7 +406,8 @@ async def test_f7_retry_fails_when_the_issuer_is_not_authorized_at_the_newer_hea
     monkeypatch.setattr(v2, "STALE_RETRY_SECONDS", 2)
     monkeypatch.setattr(v2, "STALE_RETRY_POLL_SECONDS", 0.01)
     client = AuthChangesClient(later)
-    notes = await ver.kanon_notes(client, pres_req(), presentation())  # type: ignore[arg-type]
+    notes, status = await ver.kanon_notes(client, pres_req(), presentation())  # type: ignore[arg-type]
+    assert status == []
     assert notes == [f"kanon_ver002::ver001::{CRED_DEF}"]
     assert [c[-1] for c in client.verify_calls] == [77, 78]
 
@@ -378,7 +416,7 @@ async def test_f7_retry_passes_when_the_issuer_is_authorized_at_both_heads(monke
     monkeypatch.setattr(v2, "STALE_RETRY_SECONDS", 2)
     monkeypatch.setattr(v2, "STALE_RETRY_POLL_SECONDS", 0.01)
     client = AuthChangesClient({})
-    assert await ver.kanon_notes(client, pres_req(), presentation()) == []  # type: ignore[arg-type]
+    assert await ver.kanon_notes(client, pres_req(), presentation()) == ([], [NOT_REVOKED])  # type: ignore[arg-type]
     assert [c[-1] for c in client.verify_calls] == [77, 78]
     assert 78 in client.read_blocks
 
@@ -429,14 +467,221 @@ async def test_f37_a_different_referent_set_still_misses() -> None:
 
 async def test_f5_kanon_notes_reads_one_head_for_ver001_and_ver002() -> None:
     client = FakeClient()
-    assert await ver.kanon_notes(client, pres_req(), presentation()) == []  # type: ignore[arg-type]
+    assert await ver.kanon_notes(client, pres_req(), presentation()) == ([], [NOT_REVOKED])  # type: ignore[arg-type]
     assert client.heads == 1
     assert set(client.read_blocks) == {77} and [c[-1] for c in client.verify_calls] == [77]
 
 
 async def test_f5_a_stale_head_fails_both_checks() -> None:
     client = FakeClient(head_lag=31)
-    notes = await ver.kanon_notes(client, pres_req(), presentation())  # type: ignore[arg-type]
+    notes, status = await ver.kanon_notes(client, pres_req(), presentation())  # type: ignore[arg-type]
+    assert status == []
     assert notes[0].startswith(f"kanon_ver001::{CRED_DEF}: rpc head 77 is")
     assert notes[1:] == [f"kanon_ver002::kanon_rev_rpc::{CRED_DEF}"]
     assert client.verify_calls == []
+
+
+# --- past dates and knowingly shared revoked credentials ---
+
+
+def dated_req() -> dict[str, Any]:
+    return copy.deepcopy(DATED["proofRequest"])
+
+
+def dated_presentation(value: Optional[str] = None) -> dict[str, Any]:
+    p = presentation(DATED["wire"]["encoded"] if value is None else value)
+    p["requested_proof"] = {**copy.deepcopy(DATED["requestedProof"]), "self_attested_attrs": p["requested_proof"]["self_attested_attrs"]}
+    return p
+
+
+REVOKED_VALUE = V["wireCases"]["revoked"]["encoded"]
+
+
+def accepts(code: int = 0) -> Callable[[int, int], int]:
+    return lambda digest, root: code
+
+
+async def test_the_date_comes_from_the_request_and_goes_to_the_contract() -> None:
+    client = FakeClient(result=lambda digest, root: 0 if digest == int(DATED["revealDigest"]) else 6)
+    result = await check(client, dated_req(), dated_presentation())
+    assert result.ok and result.checked == [CRED_DEF]
+    assert client.as_of == [AS_OF] and len(client.verify_calls) == 1
+
+
+async def test_hook_shows_the_date_of_a_dated_pass(stub_cl: None) -> None:
+    ok, msgs = await _hook(FakeClient(result=accepts()), "reject", dated_req(), dated_presentation())
+    assert ok is True
+    assert msgs == [f"kanon_nonrev_status::dated::{AS_OF}::no revocation recorded as of {AS_OF_TIME}"]
+
+
+@pytest.mark.parametrize("mode,expected", [("reject", False), ("warn", True)])
+async def test_hook_shows_a_dated_failure_and_never_tries_it_as_now(stub_cl: None, mode: str, expected: bool) -> None:
+    client = FakeClient(result=accepts(6))
+    ok, msgs = await _hook(client, mode, dated_req(), dated_presentation())
+    assert ok is expected
+    assert msgs == [f"kanon_ver002::kanon_rev_invalid::{CRED_DEF}", COULD_NOT_CONFIRM]
+    assert client.as_of == [AS_OF]
+
+
+async def test_a_failed_now_check_is_never_tried_with_a_date() -> None:
+    client = FakeClient(result=accepts(6))
+    assert reasons(await check(client, pres_req(), presentation())) == [v2.INVALID]
+    assert client.as_of == [NOW]
+
+
+async def test_invalid_as_of_is_checked_again_at_a_newer_head(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(v2, "STALE_RETRY_SECONDS", 2)
+    monkeypatch.setattr(v2, "STALE_RETRY_POLL_SECONDS", 0.01)
+    codes = iter([7, 0])
+    client = MovingHeadClient(result=lambda digest, root: next(codes))
+    assert (await check(client, dated_req(), dated_presentation())).ok
+    assert [c[-1] for c in client.verify_calls] == [77, 78] and client.as_of == [AS_OF, AS_OF]
+    client = MovingHeadClient(result=accepts(7))
+    assert reasons(await check(client, dated_req(), dated_presentation())) == [v2.AS_OF]
+    assert len(client.verify_calls) == 2
+
+
+async def test_a_dated_root_not_accepted_is_stale() -> None:
+    assert reasons(await check(FakeClient(result=accepts(4)), dated_req(), dated_presentation())) == [v2.STALE]
+
+
+@pytest.mark.parametrize("mode", ["reject", "warn"])
+async def test_a_shared_revoked_credential_never_verifies(stub_cl: None, mode: str) -> None:
+    client = FakeClient()
+    ok, msgs = await _hook(client, mode, pres_req(), presentation(REVOKED_VALUE))
+    assert ok is False
+    assert msgs == [f"kanon_ver002::kanon_revoked::{CRED_DEF}", "kanon_nonrev_status::now::-::revoked"]
+    assert client.verify_calls == []
+
+
+class NoHeadClient(FakeClient):
+    async def head(self) -> Head:
+        raise KanonInternalError("rpc down")
+
+
+@pytest.mark.parametrize("mode", ["reject", "warn"])
+@pytest.mark.parametrize(
+    "client",
+    [
+        NoHeadClient(),
+        FakeClient(head_lag=600),
+        FakeClient(revocable={CRED_DEF: KanonInternalError("rpc down")}),  # type: ignore[dict-item]
+        FakeClient(revocable={CRED_DEF: RuntimeError("bug")}),  # type: ignore[dict-item]
+    ],
+    ids=["no-head", "old-head", "no-revocation-read", "check-errored"],
+)
+async def test_a_shared_revoked_credential_never_verifies_when_the_chain_cannot_be_read(
+    stub_cl: None, client: FakeClient, mode: str
+) -> None:
+    ok, _ = await _hook(client, mode, pres_req(), presentation(REVOKED_VALUE))
+    assert ok is False
+
+
+async def test_a_revoked_entry_on_a_dated_request_is_missing() -> None:
+    client = FakeClient(result=accepts())
+    assert reasons(await check(client, dated_req(), dated_presentation(REVOKED_VALUE))) == [v2.MISSING]
+    assert client.verify_calls == []
+
+
+def two_credentials(first: dict[str, Any]) -> tuple[FakeClient, dict[str, Any], dict[str, Any]]:
+    """`first` answers sub-proof 0, and a proof entry answers sub-proof 1."""
+    client = FakeClient(revocable={CRED_DEF: REV_REG, OTHER: REV_REG.replace("c35aeefa", "aa5aeefa")})
+    second = entry(credDefId=OTHER, referents=["other"])
+    p = presentation(entries_wire([first, second]))
+    p["identifiers"].append({"schema_id": V["ids"]["schemaId"], "cred_def_id": OTHER})
+    p["requested_proof"]["revealed_attrs"]["other"] = {"sub_proof_index": 1, "raw": "x", "encoded": "1"}
+    req = pres_req()
+    req["requested_attributes"]["other"] = {"name": "degree"}
+    return client, req, p
+
+
+@pytest.mark.parametrize("mode", ["reject", "warn"])
+async def test_revoked_comes_after_every_other_failure_and_is_not_the_headline(stub_cl: None, mode: str) -> None:
+    client, req, p = two_credentials(V["wireCases"]["revoked"]["object"]["entries"][0])
+    client.result = accepts(6)
+    ok, msgs = await _hook(client, mode, req, p)
+    assert ok is False
+    assert msgs == [f"kanon_ver002::kanon_rev_invalid::{OTHER}", f"kanon_ver002::kanon_revoked::{CRED_DEF}"]
+
+
+async def test_revoked_is_the_headline_when_the_other_credential_passes(stub_cl: None) -> None:
+    client, req, p = two_credentials(V["wireCases"]["revoked"]["object"]["entries"][0])
+    client.result = accepts()
+    ok, msgs = await _hook(client, "reject", req, p)
+    assert ok is False and [c[0] for c in client.verify_calls] == [OTHER]
+    assert msgs == [f"kanon_ver002::kanon_revoked::{CRED_DEF}", "kanon_nonrev_status::now::-::revoked"]
+
+
+async def test_revoked_is_not_the_headline_when_ver001_fails() -> None:
+    client = AuthChangesClient({"issuerOrg": "REVOKED"})
+    client.heads = 1
+    notes, status = await ver.kanon_notes(client, pres_req(), presentation(REVOKED_VALUE))  # type: ignore[arg-type]
+    assert notes[0].startswith("kanon_ver001::") and notes[1:] == [f"kanon_ver002::kanon_revoked::{CRED_DEF}"]
+    assert status == []
+
+
+INDY_CRED_DEF = "WgWxqztrNooG92RXvxSTWv:3:CL:20:tag"
+
+
+@pytest.mark.parametrize("bound", [True, False], ids=["kanon-service", "no-kanon-service"])
+async def test_a_dated_request_answered_without_kanon_fails(stub_cl: None, bound: bool) -> None:
+    p = dated_presentation("none")
+    p["identifiers"] = [{"schema_id": "s", "cred_def_id": INDY_CRED_DEF}]
+    ver.install_verifier_hook(lambda profile: (FakeClient(), "reject") if bound else None)  # type: ignore[arg-type,return-value]
+    ok, msgs = await AnonCredsVerifier(_Profile()).verify_presentation(dated_req(), p, {}, {}, {}, {})  # type: ignore[arg-type]
+    assert ok is False and msgs == ["kanon_ver002::kanon_rev_missing::-", COULD_NOT_CONFIRM]
+
+
+async def test_a_dated_request_answered_with_a_non_revocable_credential_fails(stub_cl: None) -> None:
+    ok, msgs = await _hook(FakeClient(revocable={CRED_DEF: None}), "reject", dated_req(), dated_presentation("none"))
+    assert ok is False and msgs == ["kanon_ver002::kanon_rev_missing::-", COULD_NOT_CONFIRM]
+
+
+async def test_a_now_request_answered_without_kanon_shows_no_status(stub_cl: None) -> None:
+    ok, msgs = await _hook(FakeClient(revocable={CRED_DEF: None}), "reject", pres_req(), presentation("none"))
+    assert ok is True and msgs == []
+
+
+async def test_a_dated_request_shows_the_date_when_the_anoncreds_proof_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def refused(self: Any, *args: Any) -> tuple[bool, list]:
+        return False, ["VERIFY_ERROR"]
+
+    monkeypatch.setattr(AnonCredsVerifier, "verify_presentation", refused)
+    client = FakeClient(result=accepts())
+    ok, msgs = await _hook(client, "reject", dated_req(), dated_presentation())
+    assert ok is False and msgs == ["VERIFY_ERROR", COULD_NOT_CONFIRM]
+    assert client.verify_calls == []
+
+
+async def test_a_date_past_the_calendar_still_fails_cleanly(stub_cl: None) -> None:
+    req = dated_req()
+    req["requested_attributes"]["kanon_nonrev"] = {"name": "kanon_nonrev_at:999999999999"}
+    ok, msgs = await _hook(FakeClient(result=accepts(7)), "reject", req, dated_presentation())
+    assert ok is False and msgs == [
+        f"kanon_ver002::kanon_rev_as_of::{CRED_DEF}",
+        "kanon_nonrev_status::dated::999999999999::could not confirm the status as of unix time 999999999999",
+    ]
+
+
+def test_prepare_with_a_date() -> None:
+    def now() -> float:
+        return AS_OF + 1
+
+    req = pres_req()
+    del req["requested_attributes"]["kanon_nonrev"]
+    prepared = v2.prepare_proof_request(req, AS_OF, now)
+    assert prepared["requested_attributes"]["kanon_nonrev"] == {"name": f"kanon_nonrev_at:{AS_OF}"}
+    assert v2.prepare_proof_request(prepared, AS_OF, now) == prepared
+    for other in (None, AS_OF - 1):
+        with pytest.raises(ValueError, match="another moment"):
+            v2.prepare_proof_request(prepared, other, now)
+    with pytest.raises(ValueError, match="another moment"):
+        v2.prepare_proof_request(pres_req(), AS_OF, now)
+    for as_of in (AS_OF + 1, AS_OF + 2):
+        with pytest.raises(ValueError, match="not in the past"):
+            v2.prepare_proof_request(req, as_of, now)
+    for bad in (0, -1, 10**12, True):
+        with pytest.raises(ValueError, match="whole unix seconds"):
+            v2.prepare_proof_request(req, bad, now)
+    with pytest.raises(ValueError, match="kanon_nonrev_at:5 under requested_attributes.kanon_nonrev"):
+        v2.prepare_proof_request({**req, "non_revoked": {"to": 5}}, AS_OF, now)
