@@ -10,6 +10,7 @@ from acapy_agent.core.profile import Profile
 
 from did_kanon.v2_0.errors import KanonContractError, KanonError, KanonNotFound, KanonWriteRejected
 from did_kanon.v2_0.revocation.encoding import DEPTH, MAX_INSERT, MAX_REVOKE
+from did_kanon.v2_0.revocation.notify import notify_holder
 from did_kanon.v2_0.revocation.records import ErrorKind, KanonLeafRecord
 
 if TYPE_CHECKING:
@@ -359,6 +360,7 @@ class KanonLeafBatcher:
             await emit(profile, "failed", {"cred_ex_id": fresh.cred_ex_id, "error": fresh.error})
         async with profile.session() as session:
             await fresh.save(session)
+        await notify_holder(profile, fresh)
 
     async def revoke_cred_exs(self, profile: Profile, cred_ex_ids: Sequence[str]) -> list[KanonLeafRecord]:
         async with profile.session() as session:
@@ -373,7 +375,10 @@ class KanonLeafBatcher:
         out: list[KanonLeafRecord] = []
         for cred_def_id, ids in by_cred_def.items():
             async with self.lock(profile, cred_def_id):
-                out.extend(await self._revoke_group(profile, cred_def_id, ids))
+                records = await self._revoke_group(profile, cred_def_id, ids)
+            for record in records:
+                await notify_holder(profile, record)
+            out.extend(records)
         return out
 
     async def _revoke_group(self, profile: Profile, cred_def_id: str, ids: Sequence[str]) -> list[KanonLeafRecord]:
@@ -416,6 +421,7 @@ class KanonLeafBatcher:
     async def revoke_indices(self, profile: Profile, cred_def_id: str, indices: Sequence[int]) -> list[str]:
         if not indices or any(isinstance(i, bool) or not isinstance(i, int) or i < 0 for i in indices):
             raise KanonWriteRejected("indices must be a non-empty list of leaf indices")
+        revoked: list[KanonLeafRecord] = []
         async with self.lock(profile, cred_def_id):
             txs = await self._send_revoke(profile, cred_def_id, indices)
             async with profile.session() as session:
@@ -424,6 +430,9 @@ class KanonLeafBatcher:
                         record.state = "revoked"
                         record.txs.extend(txs)
                         await record.save(session)
+                        revoked.append(record)
+        for record in revoked:
+            await notify_holder(profile, record)
         return txs
 
     async def _send_revoke(self, profile: Profile, cred_def_id: str, indices: Sequence[int]) -> list[str]:
