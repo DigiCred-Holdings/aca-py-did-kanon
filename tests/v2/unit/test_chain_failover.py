@@ -150,6 +150,66 @@ async def test_f5_a_pinned_read_never_fails_over() -> None:
     assert seen[0].count("eth_call") == 0
 
 
+def failing_once(method: str, error: Callable[[], Any], node: Node) -> Node:
+    left = [1]
+
+    def flaky(m: str, params: Any) -> Any:
+        if m == method and left[0]:
+            left[0] -= 1
+            return error()
+        return node(m, params)
+
+    return flaky
+
+
+def drop() -> Any:
+    raise ClientConnectionError("connection lost")
+
+
+async def test_a_pinned_read_survives_one_lost_connection(fast: None) -> None:
+    chain = make_chain(("http://127.0.0.1:1", "http://127.0.0.1:2"))
+    seen = serve(chain, status_two, failing_once("eth_call", drop, status_two))
+    assert await read_status(chain, at=Head(number=5, timestamp=0, endpoint=1)) == 2
+    assert seen[0] == [] and seen[1].count("eth_call") == 2
+    assert chain._endpoints[1].cooldown_until == 0
+
+
+async def test_a_pinned_read_gives_up_after_the_second_lost_connection(fast: None) -> None:
+    chain = make_chain(("http://127.0.0.1:1",))
+    seen = serve(chain, down)
+    with pytest.raises(KanonInternalError):
+        await read_status(chain, at=Head(number=5, timestamp=0, endpoint=0))
+    assert seen[0].count("eth_call") == 2
+    assert chain._endpoints[0].cooldown_until > time.monotonic()
+
+
+async def test_the_chain_id_check_of_a_pinned_read_survives_one_lost_connection(
+    fast: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    chain = make_chain(("http://127.0.0.1:1",))
+    chain._endpoints[0].checked = False
+    serve(chain, status_two)
+    provider = chain._endpoints[0].w3.provider
+    answer = provider.make_request
+    left = [1]
+
+    async def request(method: str, params: Any) -> Any:
+        if method == "eth_chainId" and left[0]:
+            left[0] -= 1
+            drop()
+        return await answer(method, params)
+
+    monkeypatch.setattr(provider, "make_request", request)
+    assert await read_status(chain, at=Head(number=5, timestamp=0, endpoint=0)) == 2
+
+
+@pytest.mark.parametrize("error", [drop, lambda: ok(None)], ids=["lost_connection", "null_block"])
+async def test_the_head_of_an_only_endpoint_survives_one_failed_read(fast: None, error: Callable[[], Any]) -> None:
+    chain = make_chain(("http://127.0.0.1:1",))
+    serve(chain, failing_once("eth_getBlockByNumber", error, head_at(90, age=2)))
+    assert (await chain.head()).number == 90
+
+
 async def test_f16_verify_non_revocation_sends_explicit_gas_at_the_pinned_block() -> None:
     chain = make_chain(("http://127.0.0.1:1",))
     calls: list[Any] = []

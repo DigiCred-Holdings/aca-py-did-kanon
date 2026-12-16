@@ -12,6 +12,7 @@ from eth_account.signers.local import LocalAccount
 from web3 import AsyncHTTPProvider, AsyncWeb3, Web3
 from web3.exceptions import (
     BadResponseFormat,
+    BlockNotFound,
     ContractCustomError,
     ContractLogicError,
     TransactionNotFound,
@@ -181,22 +182,30 @@ class KanonChain:
                 last = err
         raise KanonInternalError(f"all RPC endpoints failed: {type(last).__name__}") from last
 
-    async def _pinned(self, index: int, op: Any) -> Any:
+    async def _pinned(self, index: int, op: Any, retry: bool = True) -> Any:
         ep = self._endpoints[index]
         try:
             return await op((await self._checked(ep)).w3)
         except _Cooling as err:
             raise KanonInternalError(f"RPC {redact_url(ep.url)} failed") from err
         except _TRANSPORT_ERRORS as err:
+            if retry:
+                # No other endpoint can serve this read, and failing it would reject a valid proof for good.
+                LOGGER.warning("did:kanon: RPC %s failed, trying once more: %s", redact_url(ep.url), type(err).__name__)
+                await asyncio.sleep(_READ_RETRY_DELAY)
+                ep.cooldown_until = 0.0
+                return await self._pinned(index, op, retry=False)
             self._cool(ep)
+            LOGGER.warning("did:kanon: RPC %s failed: %s", redact_url(ep.url), type(err).__name__)
             raise KanonInternalError(f"RPC {redact_url(ep.url)} failed: {type(err).__name__}") from err
 
     async def _retrying(self, run: Any, op: Any) -> Any:
         try:
             return await run(op)
         except Web3RPCError as err:
-            # Besu QBFT on Bonsai can fail an eth_call at "latest" with -32603 while it imports a block.
-            if _rpc_code(err) != _INTERNAL_RPC_ERROR:
+            # While it imports a block, Besu QBFT on Bonsai can fail an eth_call at "latest" with -32603 and answer
+            # null for the latest block.
+            if not isinstance(err, BlockNotFound) and _rpc_code(err) != _INTERNAL_RPC_ERROR:
                 raise
             await asyncio.sleep(_READ_RETRY_DELAY)
             return await run(op)
@@ -264,10 +273,11 @@ class KanonChain:
         """
         freshest: Optional[Head] = None
         last: Optional[BaseException] = None
+        only_one = len(self._endpoints) == 1
         for index in [self._endpoints.index(ep) for ep in self._order(self._endpoints)]:
             try:
                 block = await self._retrying(
-                    lambda o: self._pinned(index, o), lambda w3: w3.eth.get_block("latest")
+                    lambda o: self._pinned(index, o, retry=only_one), lambda w3: w3.eth.get_block("latest")
                 )
             except KanonError as err:
                 last = err
