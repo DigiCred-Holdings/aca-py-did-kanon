@@ -28,6 +28,7 @@ UNPATCHED = [
         (V20PresManager, "create_exchange_for_request"),
         (AnonCredsPresExchangeHandler, "create_bound_request"),
         (IndyPresExchangeHandler, "create_bound_request"),
+        (IndyPresExchangeHandler, "verify_pres"),
     )
 ]
 

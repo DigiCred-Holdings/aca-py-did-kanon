@@ -77,6 +77,15 @@ async def test_setup_fails_closed_on_bad_config() -> None:
         await did_kanon.setup(context)
 
 
+@pytest.mark.parametrize("version", ["1.5.1", "1.9.0", "1.10.0rc0", "2.0.0"])
+async def test_setup_refuses_an_untested_acapy(monkeypatch: pytest.MonkeyPatch, version: str) -> None:
+    monkeypatch.setattr("did_kanon.v2_0.ACAPY_VERSION", version)
+    context = InjectionContext(settings={"plugin_config": {"did_kanon": SETTINGS}})
+    with pytest.raises(KanonConfigError, match=f"ACA-Py {version} is not one of the tested versions"):
+        await did_kanon.setup(context)
+    assert context.inject_or(KanonService) is None
+
+
 async def test_setup_refuses_shared_operator_key_on_multitenant_agent() -> None:
     context = InjectionContext(settings={"multitenant.enabled": True, "plugin_config": {"did_kanon": SETTINGS}})
     with pytest.raises(KanonConfigError, match="multitenant"):

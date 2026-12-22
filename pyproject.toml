@@ -14,7 +14,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-acapy = ["acapy-agent>=1.6,<1.7"]
+acapy = ["acapy-agent>=1.6,<1.9"]
 aws = ["boto3>=1.34,<2"]
 azure = ["azure-identity>=1.16.1,<2", "azure-keyvault-secrets>=4.8,<5"]
 # ML-DSA-44 for #key-pq, an extra so the plugin installs next to packages that pin cryptography below 48.

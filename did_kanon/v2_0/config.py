@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-import ipaddress
 import os
 import re
 from dataclasses import dataclass, field
 from typing import Any, Literal, Mapping, Optional
 from urllib.parse import urlsplit, urlunsplit
+
+from web3 import Web3
 
 from did_kanon.v2_0.identifiers import build_org_did, is_uuid_v4, is_valid_vdr_name
 
@@ -13,6 +14,8 @@ KeyBackend = Literal["env", "aws", "azure"]
 Ver001Mode = Literal["reject", "warn"]
 
 MAX_CACHE_TTL_SECONDS = 60
+
+_LOOPBACK_HOSTS = ("localhost", "127.0.0.1", "::1")
 
 _ADDRESS_RE = re.compile("0x[0-9a-fA-F]{40}")
 _PRIVATE_KEY_RE = re.compile("(0x)?[0-9a-fA-F]{64}")
@@ -85,6 +88,9 @@ class KanonV2Config:
                     raise KanonConfigError(f"rpc_write_token is never sent over plain http, {redact_url(url)} is not https")
         if _ADDRESS_RE.fullmatch(self.resolver_registry) is None:
             raise KanonConfigError("resolver_registry must be a 0x prefixed 20 byte address")
+        digits = self.resolver_registry[2:]
+        if digits not in (digits.lower(), digits.upper()) and not Web3.is_checksum_address(self.resolver_registry):
+            raise KanonConfigError("resolver_registry has a wrong EIP-55 checksum, check it for a typo")
         if not is_valid_vdr_name(self.vdr):
             raise KanonConfigError(f"vdr is not a valid VDR name: {self.vdr!r}")
         if self.org_id is not None and not is_uuid_v4(self.org_id):
@@ -245,14 +251,7 @@ def _int(value: Any, name: str) -> int:
 
 
 def _is_loopback(host: Optional[str]) -> bool:
-    if not host:
-        return False
-    if host == "localhost" or host.endswith(".localhost"):
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
+    return host in _LOOPBACK_HOSTS
 
 
 def _bool(value: Any, name: str) -> bool:

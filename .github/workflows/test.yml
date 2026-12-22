@@ -16,12 +16,15 @@ concurrency:
 jobs:
   unit:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        acapy: ["1.6", "1.7", "1.8"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
           cache: pip
-      - run: pip install -e ".[acapy,aws,dev]"
+      - run: pip install -e ".[acapy,aws,dev]" "acapy-agent==${{ matrix.acapy }}.*"
       # Chain tests skip without KANON_V2_DEPLOYMENT. See the README for running them against a local hardhat node.
       - run: pytest

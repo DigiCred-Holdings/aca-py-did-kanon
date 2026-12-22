@@ -450,10 +450,5 @@ def answer_proposal(proposal: Mapping[str, Any], now: Callable[[], float] = time
     """The request a verifier sends for a holder's proposal. The holder's kanon_nonrev is dropped for our own, which
     asks about now."""
     attributes = dict(proposal.get("requested_attributes") or {})
-    dropped = attributes.pop(REFERENT, None)
-    request = {**proposal, "requested_attributes": attributes}
-    items = [*attributes.values(), *(proposal.get("requested_predicates") or {}).values()]
-    if dropped is None and not any(isinstance(item, dict) and _names_kanon(item) for item in items):
-        refuse_unusable(request, now)
-        return request
-    return prepare_proof_request(request, now=now)
+    attributes.pop(REFERENT, None)
+    return prepare_proof_request({**proposal, "requested_attributes": attributes}, now=now)

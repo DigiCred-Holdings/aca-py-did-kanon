@@ -53,6 +53,7 @@ def test_comma_separated_urls_and_string_chain_id() -> None:
         {"rpc_urls": "ftp://x.example"},
         {"rpc_urls": None},
         {"resolver_registry": "0x1234"},
+        {"resolver_registry": "0x8A791620dd6260079BF849Dc5567aDC3F2FdC319"},
         {"vdr": "kanon"},
         {"vdr": "NC"},
         {"org_id": "17C4485E-033F-42DB-8A1D-2C8934F1B07D"},
@@ -71,6 +72,11 @@ def test_comma_separated_urls_and_string_chain_id() -> None:
 def test_rejects(over: dict[str, Any]) -> None:
     with pytest.raises(KanonConfigError):
         make(**over)
+
+
+@pytest.mark.parametrize("digits", [BASE["resolver_registry"][2:].lower(), BASE["resolver_registry"][2:].upper()])
+def test_a_resolver_registry_without_a_checksum_is_accepted(digits: str) -> None:
+    assert make(resolver_registry=f"0x{digits}").resolver_registry == f"0x{digits}"
 
 
 def test_from_environment() -> None:
@@ -103,7 +109,10 @@ def test_redact_url() -> None:
     assert redact_url("https://user:pw@rpc.example:8545/v3/key?apikey=1") == "https://rpc.example:8545"
 
 
-@pytest.mark.parametrize("url", ["http://rpc.example.com", "http://besu:8545", "http://10.0.0.5:8545"])
+@pytest.mark.parametrize(
+    "url",
+    ["http://rpc.example.com", "http://besu:8545", "http://10.0.0.5:8545", "http://127.0.0.2:8545", "http://besu.localhost:8545"],
+)
 def test_f5_plain_http_to_a_non_loopback_host_is_refused(url: str) -> None:
     with pytest.raises(KanonConfigError, match="allow_insecure_rpc"):
         make(rpc_urls=[url])

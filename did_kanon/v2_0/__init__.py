@@ -6,6 +6,7 @@ from typing import Any, Optional
 from acapy_agent.anoncreds.registry import AnonCredsRegistry
 from acapy_agent.config.injection_context import InjectionContext
 from acapy_agent.resolver.did_resolver import DIDResolver
+from acapy_agent.version import __version__ as ACAPY_VERSION
 from acapy_agent.wallet.did_method import DIDMethods
 
 from did_kanon.v2_0.anoncreds.registry import KanonAnonCredsRegistry
@@ -21,6 +22,8 @@ from did_kanon.v2_0.service import KanonService
 LOGGER = logging.getLogger(__name__)
 
 PLUGIN_CONFIG_KEY = "did_kanon"
+# The hooks patch ACA-Py internals, so add a minor here and to pyproject.toml and CI only once the tests pass on it.
+TESTED_ACAPY = ("1.6", "1.7", "1.8")
 
 
 def load_config(settings: Any) -> KanonV2Config:
@@ -53,8 +56,17 @@ def _refuse_pq_key_without_mldsa(config: KanonV2Config) -> None:
         raise KanonConfigError(f"pq_key is on, but {PQ_UNAVAILABLE}")
 
 
+def _refuse_untested_acapy() -> None:
+    if ".".join(ACAPY_VERSION.split(".")[:2]) not in TESTED_ACAPY:
+        raise KanonConfigError(
+            f"ACA-Py {ACAPY_VERSION} is not one of the tested versions ({', '.join(TESTED_ACAPY)}), so the did:kanon "
+            "presentation checks may not run on it"
+        )
+
+
 async def setup(context: InjectionContext) -> None:
     try:
+        _refuse_untested_acapy()
         config = load_config(context.settings)
         _refuse_shared_key_on_multitenant(context.settings, config)
         _refuse_pq_key_without_mldsa(config)

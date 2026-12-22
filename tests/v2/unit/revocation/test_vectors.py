@@ -235,6 +235,10 @@ def test_wire_refuses(case: dict[str, Any]) -> None:
         lambda o: o.update(tagSalt=12),
         lambda o: o["entries"][0].update(proof=["1"] * 7),
         lambda o: o["entries"][0].update(root="-1"),
+        lambda o: o["entries"][0].update(root="01"),
+        lambda o: o["entries"][0].update(root="\u0661\u0662"),
+        lambda o: o["entries"][0].update(root="1" * 79),
+        lambda o: o["entries"][0].update(referents=[1]),
     ],
 )
 def test_wire_rejects_malformed(mutate: Any) -> None:
@@ -245,6 +249,14 @@ def test_wire_rejects_malformed(mutate: Any) -> None:
     raw = base64.urlsafe_b64encode(json.dumps(obj).encode()).decode().rstrip("=")
     with pytest.raises(ValueError):
         enc.decode_wire(raw)
+
+
+@pytest.mark.parametrize("extra", ["!", "\n", " ", "+", "/", "=", "===="])
+def test_wire_rejects_characters_outside_base64url(extra: str) -> None:
+    encoded = V["presentation"]["wire"]["encoded"]
+    for raw in (encoded + extra, encoded[:8] + extra + encoded[8:]):
+        with pytest.raises(ValueError, match="base64url"):
+            enc.decode_wire(raw)
 
 
 def test_wire_rejects_entry_with_its_own_tag() -> None:

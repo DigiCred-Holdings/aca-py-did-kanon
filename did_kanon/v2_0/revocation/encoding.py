@@ -36,6 +36,8 @@ ENTROPY_PREFIX = "kanon:hc1:"
 ENTROPY_RE = re.compile("^kanon:hc1:[0-9a-f]{64}$")
 
 _DECIMAL_RE = re.compile("-?(0|[1-9][0-9]*)")
+_WIRE_DECIMAL_RE = re.compile("0|[1-9][0-9]{0,77}")
+_BASE64URL_RE = re.compile("[A-Za-z0-9_-]*")
 _WHITESPACE_RE = re.compile("[ \t\n\r]")
 _WIRE_KEYS = {"v", "tagSalt", "presentationTag", "entries"}
 _PROOF_KEYS = {"credDefId", "referents", "root", "proof"}
@@ -172,12 +174,14 @@ class Wire:
 
 
 def _int(value: Any) -> int:
-    if not isinstance(value, str) or not value.isdigit():
+    if not isinstance(value, str) or _WIRE_DECIMAL_RE.fullmatch(value) is None:
         raise ValueError(f"not a decimal string: {value!r}")
     return int(value)
 
 
 def decode_wire(value: str) -> Wire:
+    if _BASE64URL_RE.fullmatch(value) is None:
+        raise ValueError("a kanon_nonrev value is base64url without padding")
     padded = value + "=" * (-len(value) % 4)
     data = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
     if not isinstance(data, dict) or set(data) != _WIRE_KEYS or data["v"] != 2:
@@ -189,7 +193,9 @@ def decode_wire(value: str) -> Wire:
     for e in data["entries"]:
         if not isinstance(e, dict) or not isinstance(e.get("credDefId"), str) or not isinstance(e.get("referents"), list):
             raise ValueError("malformed kanon_nonrev entry")
-        referents = tuple(str(r) for r in e["referents"])
+        if not all(isinstance(r, str) for r in e["referents"]):
+            raise ValueError("a kanon_nonrev referent is a string")
+        referents = tuple(e["referents"])
         if set(e) == _REVOKED_KEYS and e["revoked"] is True:
             entries.append(WireEntry(cred_def_id=e["credDefId"], referents=referents, revoked=True))
             continue

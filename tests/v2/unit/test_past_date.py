@@ -11,6 +11,7 @@ from acapy_agent.messaging.decorators.attach_decorator import AttachDecorator
 from acapy_agent.messaging.models.base import BaseModelError
 from acapy_agent.messaging.util import epoch_to_str
 from acapy_agent.protocols.present_proof.v2_0.formats.anoncreds.handler import AnonCredsPresExchangeHandler
+from acapy_agent.protocols.present_proof.v2_0.formats.indy.handler import IndyPresExchangeHandler
 from acapy_agent.protocols.present_proof.v2_0.manager import V20PresManager
 from acapy_agent.protocols.present_proof.v2_0.message_types import (
     ATTACHMENT_FORMAT,
@@ -25,9 +26,10 @@ from acapy_agent.protocols.present_proof.v2_0.messages.pres_request import V20Pr
 from acapy_agent.protocols.present_proof.v2_0.models.pres_exchange import V20PresExRecord
 from acapy_agent.protocols.present_proof.v2_0.routes import present_proof_create_request
 from acapy_agent.utils.testing import create_test_profile
+from acapy_agent.vc.vc_di import verify as vc_di_verify
 from aiohttp import web
 
-from did_kanon.v2_0.anoncreds.verifier import install_verifier_hook
+from did_kanon.v2_0.anoncreds.verifier import INDY_FORMAT, NOT_CONFIGURED, install_verifier_hook
 from did_kanon.v2_0.config import KanonV2Config
 from did_kanon.v2_0.revocation.verifier import past_date_failures, prepare_proof_request, refuse_past_date
 from did_kanon.v2_0.service import KanonService
@@ -207,7 +209,8 @@ async def test_a_dated_request_in_the_indy_format_is_refused(hooks: dict[str, st
         (item(KANON), {"name": "garbage"}, {"name": "kanon_nonrev"}),
         (item(KANON), None, {"name": "kanon_nonrev"}),
         (item(None), {"name": "kanon_nonrev_at:5"}, {"name": "kanon_nonrev"}),
-        (item([{"cred_def_id": INDY}]), None, None),
+        (item(None), None, {"name": "kanon_nonrev"}),
+        (item([{"cred_def_id": INDY}]), None, {"name": "kanon_nonrev"}),
     ],
 )
 async def test_a_proposal_never_sets_the_date(
@@ -361,3 +364,77 @@ async def test_verify_accepts_a_request_for_now_answered_later(hooks: dict[str, 
 async def test_verify_leaves_other_methods_alone(hooks: dict[str, str], monkeypatch: pytest.MonkeyPatch, cred_def_id: str) -> None:
     record = await _verify(monkeypatch, exchange(cred_def_id, NOW, PAST))
     assert record.verified == "true" and record.verified_msgs == ["RMV_GLB_NRI"]
+
+
+# --- which ACA-Py call paths reach the hooks ---
+
+
+async def test_the_anoncreds_format_handler_reaches_the_kanon_checks(
+    stub_verifier: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def identifiers(self: Any, idents: Any) -> tuple[dict, dict, dict, dict]:
+        return {}, {}, {}, {}
+
+    monkeypatch.setattr(AnonCredsVerifier, "process_pres_identifiers", identifiers)
+    install_verifier_hook(lambda profile: None)
+    record = await AnonCredsPresExchangeHandler(await create_test_profile()).verify_pres(exchange(CRED_DEF, NOW, CURRENT))
+    assert len(stub_verifier) == 1
+    assert record.verified == "false" and f"kanon_ver001::{NOT_CONFIGURED}" in record.verified_msgs
+
+
+async def test_the_w3c_verification_reaches_the_kanon_checks(stub_w3c: list[Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(vc_di_verify, "_load_w3c_credentials", AsyncMock(return_value=[]))
+    monkeypatch.setattr(vc_di_verify, "prepare_data_for_presentation", AsyncMock(return_value=({}, [{"cred_def_id": CRED_DEF}])))
+    install_verifier_hook(lambda profile: None)
+    result = await vc_di_verify.verify_signed_anoncredspresentation(
+        profile=await create_test_profile(),
+        presentation={"presentation_submission": {}, "verifiableCredential": []},
+        pres_req={"presentation_definition": {}},
+    )
+    assert len(stub_w3c) == 1
+    assert result.verified is False and result.errors == [f"kanon_ver001::{NOT_CONFIGURED}"]
+
+
+@pytest.fixture
+def indy_verify(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    calls: list[Any] = []
+
+    async def verify_pres(self: Any, record: V20PresExRecord) -> V20PresExRecord:
+        calls.append(record)
+        record.verified, record.verified_msgs = "true", []
+        return record
+
+    monkeypatch.setattr(IndyPresExchangeHandler, "verify_pres", verify_pres)
+    return calls
+
+
+def indy_exchange(cred_def_id: str, schema_id: str = "s", fmt: Any = V20PresFormat.Format.INDY) -> V20PresExRecord:
+    pres = {"identifiers": [{"schema_id": schema_id, "cred_def_id": cred_def_id}]}
+    formats = [V20PresFormat(attach_id=fmt.api, format_=ATTACHMENT_FORMAT[PRES_20][fmt.api])]
+    return V20PresExRecord(
+        pres=V20Pres(formats=formats, presentations_attach=[AttachDecorator.data_base64(pres, ident=fmt.api)])
+    )
+
+
+@pytest.mark.parametrize("mode", ["reject", "warn"])
+@pytest.mark.parametrize(
+    "record",
+    [
+        lambda: indy_exchange(CRED_DEF),
+        lambda: indy_exchange(INDY, schema_id=CRED_DEF.replace("CLAIM_DEF", "SCHEMA")),
+        lambda: indy_exchange(CRED_DEF, fmt=V20PresFormat.Format.ANONCREDS),
+    ],
+    ids=["cred_def_id", "schema_id", "anoncreds attachment"],
+)
+async def test_the_indy_format_handler_rejects_did_kanon(
+    indy_verify: list[Any], hooks: dict[str, str], record: Any, mode: str
+) -> None:
+    hooks["mode"] = mode
+    verified = await IndyPresExchangeHandler(await create_test_profile()).verify_pres(record())
+    assert verified.verified == "false" and verified.verified_msgs == [f"kanon_ver001::{INDY_FORMAT}"]
+    assert indy_verify == []
+
+
+async def test_the_indy_format_handler_still_verifies_indy(indy_verify: list[Any], hooks: dict[str, str]) -> None:
+    record = await IndyPresExchangeHandler(await create_test_profile()).verify_pres(indy_exchange(INDY))
+    assert record.verified == "true" and indy_verify == [record]

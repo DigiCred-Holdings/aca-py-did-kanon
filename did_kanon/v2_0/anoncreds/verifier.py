@@ -1,9 +1,10 @@
 """VER-001 and VER-002 (contracts/docs/v2/CLIENT-SPEC.md) on every AnonCreds presentation.
 
-ACA-Py 1.6 has no injectable hook for AnonCreds presentation verification: the present-proof v2
+ACA-Py 1.6 to 1.8 has no injectable hook for AnonCreds presentation verification: the present-proof v2
 anoncreds format handler builds `AnonCredsVerifier(profile)` directly. So the checks run from
 wrappers around `AnonCredsVerifier.verify_presentation` and `verify_presentation_w3c` (the DIF
 DataIntegrityProof path), installed at plugin setup, and are also exposed as an admin route.
+The indy format handler never reaches `AnonCredsVerifier`, so it rejects every did:kanon presentation.
 
 `AnonCredsVerifier.non_revoc_intervals` drops `non_revoked` for did:kanon, so a past date is refused
 around it: when the request is created and, against the exchange's creation time, in the handler. The
@@ -41,6 +42,7 @@ from did_kanon.v2_0.revocation.verifier import (
 LOGGER = logging.getLogger(__name__)
 
 VER001_MESSAGE_PREFIX = "kanon_ver001"
+INDY_FORMAT = "the indy format does not run the did:kanon checks, use the anoncreds format"
 NOT_CONFIGURED = "did:kanon plugin not configured for this profile"
 _PATCH_FLAG = "_kanon_ver001"
 # A W3C credential whose cred def has no cred_metadata entry: there is no holder schema claim to bind.
@@ -361,6 +363,7 @@ def _install_request_hooks(client_of: Callable[[Any], Optional[tuple[KanonClient
     original_bound = AnonCredsPresExchangeHandler.create_bound_request
     original_indy_bound = IndyPresExchangeHandler.create_bound_request
     original_verify = AnonCredsPresExchangeHandler.verify_pres
+    original_indy_verify = IndyPresExchangeHandler.verify_pres
 
     # The present-proof routes answer 400 with the reason for a BaseModelError.
     async def create_exchange_for_request(
@@ -414,8 +417,19 @@ def _install_request_hooks(client_of: Callable[[Any], Optional[tuple[KanonClient
         record.verified = "false"
         return record
 
+    async def verify_indy_pres(self: IndyPresExchangeHandler, pres_ex_record: Any) -> Any:
+        # The original falls back to the anoncreds attachment too.
+        pres = pres_ex_record.pres.attachment(IndyPresExchangeHandler.format) or pres_ex_record.pres.attachment(anoncreds)
+        if not kanon_pairs(presentation_pairs(pres or {})):
+            return await original_indy_verify(self, pres_ex_record)
+        LOGGER.info("did:kanon: rejected an indy format presentation")
+        pres_ex_record.verified = "false"
+        pres_ex_record.verified_msgs = [f"{VER001_MESSAGE_PREFIX}::{INDY_FORMAT}"]
+        return pres_ex_record
+
     setattr(verify_pres, _PATCH_FLAG, True)
     V20PresManager.create_exchange_for_request = create_exchange_for_request
     AnonCredsPresExchangeHandler.create_bound_request = create_bound_request
     IndyPresExchangeHandler.create_bound_request = create_indy_bound_request
+    IndyPresExchangeHandler.verify_pres = verify_indy_pres
     AnonCredsPresExchangeHandler.verify_pres = verify_pres
