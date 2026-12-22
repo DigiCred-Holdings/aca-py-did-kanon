@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import sys
+import types
 from typing import Any
 
 import pytest
@@ -70,6 +72,42 @@ class FakeSecrets:
 
     def tag_resource(self, SecretId: str, Tags: list[dict[str, str]]) -> None:
         self.tags.setdefault(SecretId, {}).update({t["Key"]: t["Value"] for t in Tags})
+
+
+@pytest.mark.parametrize(
+    "keys,expected",
+    [
+        ({}, {}),
+        (
+            {"KANON_KEY_AWS_ACCESS_KEY_ID": "id", "KANON_KEY_AWS_SECRET_ACCESS_KEY": "secret"},
+            {"aws_access_key_id": "id", "aws_secret_access_key": "secret"},
+        ),
+    ],
+)
+async def test_aws_client_gets_its_own_credentials(
+    monkeypatch: pytest.MonkeyPatch, keys: dict[str, str], expected: dict[str, str]
+) -> None:
+    calls: list[dict[str, str]] = []
+
+    def client(name: str, **kwargs: str) -> FakeSecrets:
+        assert name == "secretsmanager"
+        calls.append(kwargs)
+        return FakeSecrets()
+
+    monkeypatch.setitem(sys.modules, "boto3", types.SimpleNamespace(client=client))
+    config = KanonV2Config.from_environment(
+        {
+            "KANON_CHAIN_ID": "31337",
+            "KANON_RPC_URLS": "http://127.0.0.1:8545",
+            "KANON_RESOLVER_REGISTRY": BASE["resolver_registry"],
+            "KANON_VDR": "wyedu",
+            "KANON_KEY_BACKEND": "aws",
+            **keys,
+        }
+    )
+    assert "secret" not in repr(config).replace("aws_secret", "")
+    await build_key_provider(config).has_key("tenant-a")
+    assert calls == [expected]
 
 
 async def test_aws_provider_per_tenant() -> None:

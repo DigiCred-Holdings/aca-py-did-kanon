@@ -133,10 +133,14 @@ class AwsSecretsManagerKeyProvider:
         region: Optional[str] = None,
         endpoint_url: Optional[str] = None,
         client: Any = None,
+        access_key_id: Optional[str] = None,
+        secret_access_key: Optional[str] = None,
     ) -> None:
         self._prefix = prefix
         self._region = region
         self._endpoint = endpoint_url
+        self._access_key_id = access_key_id
+        self._secret_access_key = secret_access_key
         self._client = client
 
     def _c(self) -> Any:
@@ -148,6 +152,10 @@ class AwsSecretsManagerKeyProvider:
                 kwargs["region_name"] = self._region
             if self._endpoint:
                 kwargs["endpoint_url"] = self._endpoint
+            if self._access_key_id:
+                kwargs["aws_access_key_id"] = self._access_key_id
+            if self._secret_access_key:
+                kwargs["aws_secret_access_key"] = self._secret_access_key
             self._client = boto3.client("secretsmanager", **kwargs)
         return self._client
 
@@ -389,6 +397,8 @@ def build_key_provider(config: KanonV2Config) -> KanonKeyProvider:
             prefix=config.key_prefix or "kanon/operator/",
             region=config.aws_region,
             endpoint_url=config.aws_endpoint,
+            access_key_id=config.aws_access_key_id,
+            secret_access_key=config.aws_secret_access_key,
         )
     if not config.vault_url:
         raise KanonKeyError("vault_url is required for the azure key backend")

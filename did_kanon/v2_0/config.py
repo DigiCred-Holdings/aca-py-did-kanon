@@ -55,6 +55,8 @@ class KanonV2Config:
     key_prefix: Optional[str] = None
     aws_region: Optional[str] = None
     aws_endpoint: Optional[str] = None
+    aws_access_key_id: Optional[str] = None
+    aws_secret_access_key: Optional[str] = field(default=None, repr=False)
     vault_url: Optional[str] = None
     ver001: Ver001Mode = "reject"
     cache_ttl_seconds: int = MAX_CACHE_TTL_SECONDS
@@ -167,6 +169,8 @@ class KanonV2Config:
             key_prefix=_optional_str(settings.get("key_prefix")),
             aws_region=_optional_str(settings.get("aws_region")),
             aws_endpoint=_optional_str(settings.get("aws_endpoint")),
+            aws_access_key_id=_optional_str(settings.get("aws_access_key_id")),
+            aws_secret_access_key=_optional_str(settings.get("aws_secret_access_key")),
             vault_url=_optional_str(settings.get("vault_url")),
             ver001=(_optional_str(settings.get("ver001")) or "reject").lower(),  # type: ignore[arg-type]
             cache_ttl_seconds=_int(settings.get("cache_ttl_seconds", MAX_CACHE_TTL_SECONDS), "cache_ttl_seconds"),
@@ -199,6 +203,8 @@ class KanonV2Config:
                 "key_prefix": e.get("KANON_KEY_PREFIX"),
                 "aws_region": e.get("KANON_KEY_AWS_REGION") or e.get("AWS_REGION"),
                 "aws_endpoint": e.get("KANON_KEY_AWS_ENDPOINT"),
+                "aws_access_key_id": e.get("KANON_KEY_AWS_ACCESS_KEY_ID"),
+                "aws_secret_access_key": e.get("KANON_KEY_AWS_SECRET_ACCESS_KEY"),
                 "vault_url": e.get("KANON_KEY_VAULT_URL"),
                 "ver001": e.get("KANON_VER001"),
                 "cache_ttl_seconds": e.get("KANON_CACHE_TTL_SECONDS") or MAX_CACHE_TTL_SECONDS,
