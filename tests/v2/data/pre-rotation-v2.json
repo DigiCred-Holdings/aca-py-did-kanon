@@ -1,0 +1,9 @@
+{
+  "description": "Org admin pre-rotation digest, docs/v2/CLIENT-SPEC.md Admin pre-rotation: keccak256(abi.encode(uint256 chainId, address orgRegistry, bytes16 orgId, address nextAdmin, bytes32 salt)). chainId is a decimal string. KanonOrgRegistry.test.ts rotates with it on chain.",
+  "chainId": "31337",
+  "orgRegistry": "0x125D4138b658352Ad3aB825128d5E212Cce544DC",
+  "orgId": "0x8f14e45fceea467a9d4b1c2f0e6e5b7a",
+  "nextAdmin": "0xDa45b54E53AF84B5505A135f9D1C62390379Cd5A",
+  "salt": "0x8accfea299e961f43c9bdb3dfcf8f143762f271af9214f171f6801c9313375f9",
+  "digest": "0x35fe75d4437a06c896a940d52544f46ce8aa2268eef6e1778b4fb5f7827a71b7"
+}
