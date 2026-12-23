@@ -141,6 +141,16 @@ async def test_revoke_body_validation(service: KanonService, payload: dict[str, 
     assert resp.status == 400 and body(resp)["error"] == "writeRejected"
 
 
+async def test_revoke_caps_cred_ex_ids(service: KanonService) -> None:
+    async def revoke(count: int) -> web.Response:
+        ids = [f"cex-{i}" for i in range(count)]
+        return await routes.revoke(FakeRequest(await make_context(service), {"cred_ex_ids": ids}))
+
+    resp = await revoke(routes.MAX_REVOKE_CRED_EX_IDS + 1)
+    assert resp.status == 400 and body(resp)["error"] == "writeRejected"
+    assert (await revoke(routes.MAX_REVOKE_CRED_EX_IDS)).status == 404
+
+
 async def test_revoke_unknown_cred_ex_is_not_found(service: KanonService) -> None:
     resp = await routes.revoke(FakeRequest(await make_context(service), {"cred_ex_ids": ["nope"]}))
     assert resp.status == 404

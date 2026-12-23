@@ -44,6 +44,7 @@ PREFIX = "/did-kanon/v2"
 Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
 
 _DIGEST_RE = re.compile("0x[0-9a-fA-F]{64}")
+MAX_REVOKE_CRED_EX_IDS = 100
 
 
 class RegisterDidSchema(OpenAPISchema):
@@ -456,6 +457,8 @@ async def revoke(request: web.Request) -> web.Response:
     if cred_ex_ids is not None and cred_def_id is None and indices is None:
         if not isinstance(cred_ex_ids, list) or not cred_ex_ids or not all(isinstance(i, str) for i in cred_ex_ids):
             raise KanonWriteRejected("cred_ex_ids must be a non-empty list of strings")
+        if len(cred_ex_ids) > MAX_REVOKE_CRED_EX_IDS:
+            raise KanonWriteRejected(f"at most {MAX_REVOKE_CRED_EX_IDS} cred_ex_ids per call")
         return web.json_response(_records(await batcher.revoke_cred_exs(context.profile, cred_ex_ids)))
     if cred_ex_ids is None and isinstance(cred_def_id, str) and isinstance(indices, list):
         txs = await batcher.revoke_indices(context.profile, cred_def_id, indices)

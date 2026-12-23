@@ -96,7 +96,7 @@ All under `/did-kanon/v2`, tenant authenticated.
 | `GET /org/admin/next` | `{org_id, next_admin_digest, chain_id, org_registry}`: the committed next admin digest (`null` when none), and the chain id and org registry a digest commits to |
 | `POST /org/admin/next` | `{digest}`, commit the digest of the org's next admin (org admin, never the governance org). While a digest is set, `POST /org/admin` and `POST /org/admin/accept` fail with 409 `PreRotationActive`. See Admin pre-rotation below |
 | `POST /presentations/{pres_ex_id}/check` | diagnostic: VER-001 and VER-002 on a received `anoncreds` presentation. `ok` is true only when ACA-Py verified the proof and both checks pass. `mode` (`now` or `dated`), `as_of` (unix seconds) and `status` say what was asked and the wording to show. Details are under `ver001` and `ver002` |
-| `POST /revocation/revoke` | `{cred_ex_ids}` or `{cred_def_id, indices}`, works in any org, DID or cred def status and while paused |
+| `POST /revocation/revoke` | `{cred_ex_ids}` (at most 100) or `{cred_def_id, indices}`, works in any org, DID or cred def status and while paused |
 | `POST /revocation/reissue` | `{cred_ex_id}`, revokes the old credential before the new offer goes out |
 | `POST /revocation/flush` | queues every leaf of this tenant not inserted yet, for example after a restart |
 | `GET /revocation/{cred_ex_id}` | `{index, leaf, state, txs, error, error_kind, issued_at, revoked_at}`. The two dates are the block times recorded on chain, in unix seconds. `issued_at` is null while this node does not have the leaf, `revoked_at` is null while the credential is not revoked |
