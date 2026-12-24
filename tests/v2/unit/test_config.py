@@ -93,16 +93,39 @@ def test_from_environment() -> None:
     assert c.key_backend == "aws" and c.aws_region == "us-east-1" and c.ver001 == "warn"
 
 
-def test_environment_rejects_address_book() -> None:
-    env = {
-        "KANON_CHAIN_ID": "1947",
-        "KANON_RPC_URLS": "https://a.example",
-        "KANON_RESOLVER_REGISTRY": BASE["resolver_registry"],
-        "KANON_VDR": "ncedu",
+V2_ENV = {
+    "KANON_CHAIN_ID": "1947",
+    "KANON_RPC_URLS": "https://a.example",
+    "KANON_RESOLVER_REGISTRY": BASE["resolver_registry"],
+    "KANON_VDR": "ncedu",
+}
+V1_ORG_ID = "0x" + "ab" * 32
+
+
+@pytest.mark.parametrize("backend", ["aws", " AWS "])
+def test_environment_ignores_v1_settings_with_a_warning(backend: str, caplog: pytest.LogCaptureFixture) -> None:
+    v1 = {
+        "KANON_ADDRESS_BOOK": "0xbook",
         "KANON_DEPLOYMENT_FILE": "/tmp/deploy.json",
+        "KANON_REGISTRIES": "{}",
+        "KANON_OPERATOR_KEY": KEY,
+        "KANON_ORG_ID": V1_ORG_ID,
     }
-    with pytest.raises(KanonConfigError):
-        KanonV2Config.from_environment(env)
+    c = KanonV2Config.from_environment({**V2_ENV, "KANON_KEY_BACKEND": backend, **v1})
+    assert c.key_backend == "aws" and c.operator_key is None and c.org_id is None
+    assert all(name in caplog.text for name in v1)
+    assert not any(value in caplog.text for value in (KEY, V1_ORG_ID, "0xbook"))
+
+
+def test_environment_without_v1_settings_logs_nothing(caplog: pytest.LogCaptureFixture) -> None:
+    KanonV2Config.from_environment({**V2_ENV, "KANON_ADDRESS_BOOK": ""})
+    assert caplog.text == ""
+
+
+def test_the_env_key_backend_still_checks_its_org_and_key() -> None:
+    with pytest.raises(KanonConfigError, match="org_id"):
+        KanonV2Config.from_environment({**V2_ENV, "KANON_ORG_ID": V1_ORG_ID})
+    assert KanonV2Config.from_environment({**V2_ENV, "KANON_OPERATOR_KEY": KEY}).operator_key == KEY
 
 
 def test_redact_url() -> None:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 import re
 from dataclasses import dataclass, field
@@ -9,6 +10,8 @@ from urllib.parse import urlsplit, urlunsplit
 from web3 import Web3
 
 from did_kanon.v2_0.identifiers import build_org_did, is_uuid_v4, is_valid_vdr_name
+
+LOGGER = logging.getLogger(__name__)
 
 KeyBackend = Literal["env", "aws", "azure"]
 Ver001Mode = Literal["reject", "warn"]
@@ -34,7 +37,10 @@ _FORBIDDEN_SETTINGS = (
     "revocation_registry",
     "vdr_info",
 )
-_FORBIDDEN_ENV = ("KANON_ADDRESS_BOOK", "KANON_DEPLOYMENT_FILE", "KANON_REGISTRIES")
+# A v1 deployment still sets these. v2 has no use for them.
+_V1_ENV = ("KANON_ADDRESS_BOOK", "KANON_DEPLOYMENT_FILE", "KANON_REGISTRIES")
+# Only the env key backend reads these. With a key store each tenant has its own key, and its org comes from the chain.
+_SINGLE_TENANT_ENV = ("KANON_OPERATOR_KEY", "KANON_ORG_ID")
 
 
 class KanonConfigError(ValueError):
@@ -184,11 +190,12 @@ class KanonV2Config:
     @classmethod
     def from_environment(cls, env: Optional[Mapping[str, str]] = None) -> "KanonV2Config":
         e = os.environ if env is None else env
-        forbidden = [k for k in _FORBIDDEN_ENV if e.get(k)]
-        if forbidden:
-            raise KanonConfigError(
-                f"registry addresses are read from the resolver registry, unset: {', '.join(forbidden)}"
-            )
+        key_store = (e.get("KANON_KEY_BACKEND") or "").strip().lower() in ("aws", "azure")
+        unused = _V1_ENV + (_SINGLE_TENANT_ENV if key_store else ())
+        ignored = [k for k in unused if e.get(k)]
+        if ignored:
+            LOGGER.warning("did:kanon v2: ignoring %s, v2 does not use them here", ", ".join(ignored))
+            e = {k: v for k, v in e.items() if k not in ignored}
         return cls.from_settings(
             {
                 "chain_id": e.get("KANON_CHAIN_ID"),
