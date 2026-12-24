@@ -66,9 +66,12 @@ class ContractRevert:
 class KanonContractError(KanonError):
     code = "contractRevert"
 
-    def __init__(self, revert: Optional[ContractRevert], message: Optional[str] = None) -> None:
+    def __init__(
+        self, revert: Optional[ContractRevert], message: Optional[str] = None, data: Optional[str] = None
+    ) -> None:
         super().__init__(message or (revert.describe() if revert else "transaction reverted"))
         self.revert = revert
+        self.data = data
 
     @property
     def error_name(self) -> Optional[str]:

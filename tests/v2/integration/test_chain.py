@@ -118,11 +118,27 @@ async def test_org_did_lifecycle(harness: Harness) -> None:
             signature = await wallet.sign_message(b"after rotation", local.verkey)
             assert await wallet.verify_message(b"after rotation", signature, rotated.verkey, ED25519)
 
+        links = ["did:web:c.example", "https://c.example"]
+        version = int((await org.service.client.resolve_did(org.did)).metadata["versionId"])
+        linked = await registrar.set_also_known_as(org.profile, links)
+        assert linked.did_document["alsoKnownAs"] == links
+        result = await resolver.resolve_with_metadata(org.profile, org.did)
+        assert result.did_document["alsoKnownAs"] == links
+        assert result.document_metadata["versionId"] == str(version + 1)
+        rotated = await registrar.rotate_key(org.profile)
+        assert rotated.did_document["alsoKnownAs"] == links
+        with pytest.raises(KanonContractError) as duplicate:
+            await registrar.set_also_known_as(org.profile, [links[0], links[0]])
+        assert duplicate.value.error_name == "DuplicateAlsoKnownAs"
+        assert "alsoKnownAs" not in (await registrar.set_also_known_as(org.profile, [])).did_document
+
         harness.set_did_status(org.uuid, SUSPENDED)
         meta = (await resolver.resolve_with_metadata(org.profile, org.did)).document_metadata
         assert meta["kanon"]["didStatus"] == "SUSPENDED" and meta["deactivated"] is False
         with pytest.raises(KanonContractError):
             await registrar.update(org.profile, services=[])
+        with pytest.raises(KanonContractError):
+            await registrar.set_also_known_as(org.profile, links)
 
         harness.set_did_status(org.uuid, ARCHIVED)
         meta = (await resolver.resolve_with_metadata(org.profile, org.did)).document_metadata

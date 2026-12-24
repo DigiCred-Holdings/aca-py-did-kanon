@@ -247,7 +247,8 @@ class KanonChain:
         except KanonError:
             raise
         except (ContractCustomError, ContractLogicError) as err:
-            raise KanonContractError(decode_revert(_revert_data(err))) from err
+            data = _revert_data(err)
+            raise KanonContractError(decode_revert(data), data=data) from err
         except Web3Exception as err:
             raise KanonInternalError(f"{contract}.{fn} failed: {err}") from err
         except Exception as err:

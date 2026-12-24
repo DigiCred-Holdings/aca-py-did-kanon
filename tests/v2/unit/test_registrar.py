@@ -13,6 +13,7 @@ from acapy_agent.utils.testing import create_test_profile
 from acapy_agent.wallet.base import BaseWallet
 from acapy_agent.wallet.did_method import DIDMethods
 from acapy_agent.wallet.key_type import ED25519, KeyTypes
+from acapy_agent.wallet.util import b58_to_bytes
 
 from did_kanon.v2_0.client import Resolved
 from did_kanon.v2_0.contracts.chain import TxResult
@@ -46,6 +47,7 @@ class _Client:
         self.raw: Any = None
         self.writes: list[str] = []
         self.updates: list[Any] = []
+        self.also_known_as: list[str] = []
         self.fail_update: Optional[Exception] = None
 
     def put(self, verkey: str) -> None:
@@ -55,7 +57,8 @@ class _Client:
     async def resolve_did(self, did: str) -> Resolved:
         if self.document is None and not self.writes:
             raise KanonNotFound(f"DID not found: {did}")
-        return Resolved(self.document or {"id": DID}, {"kanon": {"didStatus": "PENDING"}})
+        links = {"alsoKnownAs": self.also_known_as} if self.also_known_as else {}
+        return Resolved({**(self.document or {"id": DID}), **links}, {"kanon": {"didStatus": "PENDING"}})
 
     async def register_did(self, signer: Any, document: Any) -> TxResult:
         if self.document is not None:
@@ -66,6 +69,10 @@ class _Client:
 
     async def get_did_record(self, did: str) -> Any:
         return SimpleNamespace(doc=_chain_doc(self.raw))
+
+    async def set_also_known_as(self, signer: Any, uris: list[str]) -> TxResult:
+        self.also_known_as = uris
+        return TxResult("0xaca", 9, 3)
 
     async def update_did(self, signer: Any, struct: Any) -> TxResult:
         if self.fail_update is not None:
@@ -247,6 +254,50 @@ async def test_put_did_cannot_swap_key_1_to_a_key_the_wallet_did_does_not_use(pr
     services = [{"id": "#didcomm", "type": "DIDCommMessaging", "serviceEndpoint": "https://agent.example"}]
     await registrar.update(profile, document=initial_document(old, services))
     assert len(service.client.updates) == 1
+
+
+async def test_set_also_known_as_replaces_and_clears_the_list(profile: Profile) -> None:
+    service, _old = await _registered(profile)
+    registrar = KanonOrgDidRegistrar(service)  # type: ignore[arg-type]
+    links = ["did:web:a.example", "https://a.example"]
+    result = await registrar.set_also_known_as(profile, links)
+    assert result.tx_hash == "0xaca" and result.did_document["alsoKnownAs"] == links
+    cleared = await registrar.set_also_known_as(profile, [])
+    assert "alsoKnownAs" not in cleared.did_document and service.client.updates == []
+
+
+@pytest.mark.parametrize("uris", [None, "did:web:a.example", ["did:web:a.example", "a.example"], [1]])
+async def test_set_also_known_as_refuses_anything_but_a_list_of_absolute_uris(profile: Profile, uris: Any) -> None:
+    service, _old = await _registered(profile)
+    service.client.also_known_as = ["did:web:a.example"]
+    with pytest.raises(KanonWriteRejected, match="also_known_as"):
+        await KanonOrgDidRegistrar(service).set_also_known_as(profile, uris)  # type: ignore[arg-type]
+    assert service.client.also_known_as == ["did:web:a.example"]
+
+
+async def test_other_did_writes_work_and_keep_the_list_while_also_known_as_is_set(profile: Profile) -> None:
+    service, _old = await _registered(profile)
+    registrar = KanonOrgDidRegistrar(service)  # type: ignore[arg-type]
+    await registrar.set_also_known_as(profile, ["did:web:a.example"])
+    for result in (await registrar.rotate_key(profile), await registrar.update(profile, services=[])):
+        assert result.did_document["alsoKnownAs"] == ["did:web:a.example"]
+    with pytest.raises(KanonWriteRejected, match="did/also-known-as"):
+        await registrar.update(profile, document=result.did_document)
+    document = {k: v for k, v in result.did_document.items() if k != "alsoKnownAs"}
+    assert (await registrar.update(profile, document=document)).did_document == result.did_document
+
+
+async def test_rotate_key_keeps_the_bytes_of_every_other_entry(profile: Profile) -> None:
+    service, _old = await _registered(profile)
+    vms, *rest, _services = service.client.raw
+    jwk = (fragment_to_bytes32("jwk-1"), 3, json.dumps({"kty": "OKP", "crv": "Ed25519", "x": "a", "x5u": "https://x"}, indent=2).encode())
+    not_a_uri = (fragment_to_bytes32("oca"), "LinkedDomains", "a.example")
+    service.client.raw = ([*vms, jwk], *rest, [not_a_uri])
+    service.client.document = _from_struct(service.client.raw)
+    result = await KanonOrgDidRegistrar(service).rotate_key(profile)  # type: ignore[arg-type]
+    assert result.verkey is not None
+    key_1 = (fragment_to_bytes32("key-1"), 0, b58_to_bytes(result.verkey))
+    assert service.client.updates == [([key_1, jwk], *rest, [not_a_uri])]
 
 
 async def test_put_did_refuses_key_pq_in_a_relationship(profile: Profile) -> None:

@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timezone
-from typing import Any
+from ipaddress import IPv6Address
+from typing import Any, Collection, Sequence
+from urllib.parse import unquote
 
 import base58
 
@@ -44,6 +47,23 @@ _BLS_G2_PREFIX = b"\xeb\x01"
 _JWK_PRIVATE = ("d", "p", "q", "dp", "dq", "qi", "oth", "k")
 _JWK_PUBLIC: dict[str, tuple[str, ...]] = {"EC": ("crv", "x", "y"), "OKP": ("crv", "x"), "RSA": ("n", "e")}
 _JWK_OPTIONAL = ("kid", "alg", "use", "key_ops")
+
+_DOCUMENT_MEMBERS = ("@context", "id", "controller", "verificationMethod", "service", *(w3c_key for _, w3c_key in RELATIONSHIPS))
+_KEY_MEMBERS: dict[str, str] = {"EcdsaSecp256k1VerificationKey2019": "publicKeyHex", "JsonWebKey2020": "publicKeyJwk"}
+
+# RFC 3986 appendix A
+_PCHAR = r"(?:[A-Za-z0-9\-._~!$&'()*+,;=:@]|%[0-9A-Fa-f]{2})"
+_REG_NAME = r"(?:[A-Za-z0-9\-._~!$&'()*+,;=]|%[0-9A-Fa-f]{2})*"
+_USERINFO = r"(?:[A-Za-z0-9\-._~!$&'()*+,;=:]|%[0-9A-Fa-f]{2})*"
+_URI_RE = re.compile(
+    rf"[A-Za-z][A-Za-z0-9+.\-]*:"
+    rf"(?://(?:{_USERINFO}@)?(?:\[[0-9A-Fa-f:.]+\]|{_REG_NAME})(?::[0-9]*)?(?:/{_PCHAR}*)*|/?(?:{_PCHAR}+(?:/{_PCHAR}*)*)?)"
+    rf"(?:\?(?:{_PCHAR}|[/?])*)?(?:#(?:{_PCHAR}|[/?])*)?"
+)
+# `new URL` in the SDK skips any number of slashes after a web scheme, so `https:///a` has the host `a`.
+_WEB_RE = re.compile(r"(?:https?|wss?):/*(?:[^/?#]*@)?(\[[^\]]*\]|[^:/?#]*)(?::([0-9]*))?(?:[/?#].*)?", re.IGNORECASE)
+_BAD_HOST_RE = re.compile(r"[\x00-\x20\x7f#%/:<>?@\[\\\]^|]")
+_IPV4_PART_RE = re.compile(r"0[xX][0-9A-Fa-f]*|[0-9]+")
 
 
 class DidDocumentError(ValueError):
@@ -103,7 +123,7 @@ def vm_to_w3c(did: str, vm: Any) -> dict[str, Any]:
     return entry
 
 
-def build_did_document(did: str, doc: Any) -> dict[str, Any]:
+def build_did_document(did: str, doc: Any, also_known_as: Sequence[str] = ()) -> dict[str, Any]:
     vms = [vm_to_w3c(did, vm) for vm in _field(doc, "verificationMethods")]
     contexts = [DID_CONTEXT]
     for vm in vms:
@@ -111,6 +131,8 @@ def build_did_document(did: str, doc: Any) -> dict[str, Any]:
         if ctx not in contexts:
             contexts.append(ctx)
     out: dict[str, Any] = {"@context": contexts, "id": did, "controller": did, "verificationMethod": vms}
+    if also_known_as:
+        out["alsoKnownAs"] = list(also_known_as)
     for chain_key, w3c_key in RELATIONSHIPS:
         refs = [f"{did}#{bytes32_to_fragment(bytes(r))}" for r in _field(doc, chain_key)]
         if refs:
@@ -189,8 +211,69 @@ def _public_jwk(jwk: Any, where: str) -> dict[str, Any]:
     return {k: v for k, v in jwk.items() if k in allowed}
 
 
+def _ipv4_part(part: str) -> int:
+    if _IPV4_PART_RE.fullmatch(part) is None:
+        raise ValueError(part)
+    if part[:2] in ("0x", "0X"):
+        return int(part[2:] or "0", 16)
+    return int(part, 8 if part.startswith("0") else 10)
+
+
+def _is_web_host(host: str) -> bool:
+    if host.startswith("["):
+        IPv6Address(host[1:-1])
+        return True
+    host = unquote(host)
+    if not host or _BAD_HOST_RE.search(host):
+        return False
+    parts = host.removesuffix(".").split(".")
+    if _IPV4_PART_RE.fullmatch(parts[-1]) is None:
+        return True
+    *head, last = [_ipv4_part(part) for part in parts]
+    return len(head) < 4 and all(n < 256 for n in head) and last < 256 ** (4 - len(head))
+
+
+def _is_absolute_uri(value: str) -> bool:
+    if _URI_RE.fullmatch(value) is None:
+        return False
+    if re.match(r"(?:https?|wss?):", value, re.IGNORECASE) is None:
+        return True
+    web = _WEB_RE.fullmatch(value)
+    try:
+        return web is not None and int(web[2] or "0") <= 65535 and _is_web_host(web[1])
+    except ValueError:
+        return False
+
+
+def check_uri(value: Any, what: str) -> str:
+    if not isinstance(value, str) or not _is_absolute_uri(value):
+        raise DidDocumentError(f"{what} must be an absolute URI (RFC 3986): {value!r}")
+    return value
+
+
+def _refuse_unsupported(obj: dict[str, Any], supported: Collection[str], where: str) -> None:
+    extra = sorted(str(k) for k in obj if k not in supported)
+    if extra:
+        raise DidDocumentError(f"{where} has members the chain cannot store: {', '.join(extra)}")
+
+
+def _check_fixed_members(did: str, document: dict[str, Any]) -> None:
+    """The resolver derives these from the DID and the key types, so any other value would be lost."""
+    if document.get("id", did) != did:
+        raise DidDocumentError(f"id must be {did}")
+    if document.get("controller", did) not in (did, [did]):
+        raise DidDocumentError(f"controller must be {did}")
+    contexts = document.get("@context", [])
+    known = (DID_CONTEXT, *SUITE_CONTEXTS.values())
+    for ctx in contexts if isinstance(contexts, list) else [contexts]:
+        if ctx not in known:
+            raise DidDocumentError(f"unsupported @context {ctx!r}")
+
+
 def did_document_to_struct(did: str, document: dict[str, Any]) -> tuple[Any, ...]:
     """W3C style input to the KanonDidRegistry.DidDocument tuple."""
+    _refuse_unsupported(document, _DOCUMENT_MEMBERS, "the DID document")
+    _check_fixed_members(did, document)
     vms_in = document.get("verificationMethod") or []
     if not isinstance(vms_in, list) or not vms_in:
         raise DidDocumentError("verificationMethod must be a non empty list")
@@ -202,6 +285,12 @@ def did_document_to_struct(did: str, document: dict[str, Any]) -> tuple[Any, ...
         type_name = vm.get("type")
         if type_name not in VM_TYPES:
             raise DidDocumentError(f"{where}: unsupported type {type_name!r}")
+        key_member = _KEY_MEMBERS.get(type_name, "publicKeyMultibase")
+        if type_name == "Ed25519VerificationKey2020" and key_member not in vm:
+            key_member = "publicKeyBase58"
+        _refuse_unsupported(vm, ("id", "type", "controller", key_member), where)
+        if vm.get("controller", did) != did:
+            raise DidDocumentError(f"{where}: controller must be {did}")
         frag = _fragment_of(did, str(vm.get("id", "")), where)
         vms.append((fragment_to_bytes32(frag), VM_TYPES.index(type_name), _vm_key(vm, type_name, where)))
 
@@ -222,11 +311,12 @@ def did_document_to_struct(did: str, document: dict[str, Any]) -> tuple[Any, ...
         where = f"service[{i}]"
         if not isinstance(svc, dict):
             raise DidDocumentError(f"{where} must be an object")
+        _refuse_unsupported(svc, ("id", "type", "serviceEndpoint"), where)
         frag = _fragment_of(did, str(svc.get("id", "")), where)
         svc_type, endpoint = svc.get("type"), svc.get("serviceEndpoint")
         if not isinstance(svc_type, str) or not svc_type or not isinstance(endpoint, str) or not endpoint:
             raise DidDocumentError(f"{where}: type and serviceEndpoint must be non empty strings")
-        services.append((fragment_to_bytes32(frag), svc_type, endpoint))
+        services.append((fragment_to_bytes32(frag), svc_type, check_uri(endpoint, f"{where}: serviceEndpoint")))
 
     return (vms, rels[0], rels[1], rels[2], rels[3], rels[4], services)
 

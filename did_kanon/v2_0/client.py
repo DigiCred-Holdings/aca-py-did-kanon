@@ -155,15 +155,17 @@ class KanonClient:
         parsed = parse_did(did)
         if parsed is None:
             raise KanonInvalidId(f"invalid did:kanon DID: {did}", code="invalidDid")
-        contracts, active = await self._vdr_for_read(parsed.vdr)
+        head = await self._chain.head()
+        contracts, active = await self._vdr_for_read(parsed.vdr, head)
         org_id = uuid_to_bytes16(parsed.org_uuid)
-        if not await self._read("KanonDidRegistry", contracts.did_registry, "exists", org_id):
+        if not await self._read("KanonDidRegistry", contracts.did_registry, "exists", org_id, at=head):
             raise KanonNotFound(f"DID not found: {did}")
-        record = await self._read("KanonDidRegistry", contracts.did_registry, "getDid", org_id)
-        did_status, org_status = await self._read("KanonDidRegistry", contracts.did_registry, "stateOf", org_id)
-        version, _ = await self._read("KanonDidRegistry", contracts.did_registry, "versionOf", org_id)
+        record = await self._read("KanonDidRegistry", contracts.did_registry, "getDid", org_id, at=head)
+        did_status, org_status = await self._read("KanonDidRegistry", contracts.did_registry, "stateOf", org_id, at=head)
+        version, _ = await self._read("KanonDidRegistry", contracts.did_registry, "versionOf", org_id, at=head)
+        also_known_as = await self._also_known_as(contracts, org_id, head)
         try:
-            document = build_did_document(did, record.doc)
+            document = build_did_document(did, record.doc, also_known_as)
         except (ValueError, KanonIdError) as err:
             raise KanonInternalError(f"DID record for {did} is malformed: {err}") from err
         did_status_name = status_name(did_status)
@@ -180,6 +182,16 @@ class KanonClient:
             },
         }
         return Resolved(document, metadata)
+
+    async def _also_known_as(self, contracts: VdrContracts, org_id: bytes, at: Head) -> list[str]:
+        try:
+            return list(await self._chain.read("KanonDidRegistry", contracts.did_registry, "alsoKnownAsOf", org_id, at=at))
+        except KanonContractError as err:
+            # The getter never reverts. Empty revert data on the block and endpoint that just served getDid means
+            # a registry from before alsoKnownAs.
+            if err.data == "0x":
+                return []
+            raise KanonInternalError(f"KanonDidRegistry.alsoKnownAsOf: {err.message}") from err
 
     async def get_did_record(self, did: str) -> Any:
         parsed = parse_did(did)
@@ -452,6 +464,12 @@ class KanonClient:
         c = await self._vdr_for_write()
         return await self._chain.write(
             signer.account, "KanonDidRegistry", c.did_registry, "updateDid", uuid_to_bytes16(signer.org_uuid), document
+        )
+
+    async def set_also_known_as(self, signer: KanonSigner, uris: list[str]) -> TxResult:
+        c = await self._vdr_for_write()
+        return await self._chain.write(
+            signer.account, "KanonDidRegistry", c.did_registry, "setAlsoKnownAs", uuid_to_bytes16(signer.org_uuid), uris
         )
 
     async def register_org_schema(

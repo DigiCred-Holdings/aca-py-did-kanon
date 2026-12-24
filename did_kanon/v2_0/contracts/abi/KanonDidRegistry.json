@@ -72,6 +72,17 @@
  {
   "inputs": [
    {
+    "internalType": "string",
+    "name": "uri",
+    "type": "string"
+   }
+  ],
+  "name": "DuplicateAlsoKnownAs",
+  "type": "error"
+ },
+ {
+  "inputs": [
+   {
     "internalType": "bytes32",
     "name": "id",
     "type": "bytes32"
@@ -263,6 +274,31 @@
   "inputs": [],
   "name": "ZeroRoleHolder",
   "type": "error"
+ },
+ {
+  "anonymous": false,
+  "inputs": [
+   {
+    "indexed": true,
+    "internalType": "bytes16",
+    "name": "orgId",
+    "type": "bytes16"
+   },
+   {
+    "indexed": false,
+    "internalType": "uint64",
+    "name": "version",
+    "type": "uint64"
+   },
+   {
+    "indexed": false,
+    "internalType": "string[]",
+    "name": "uris",
+    "type": "string[]"
+   }
+  ],
+  "name": "AlsoKnownAsSet",
+  "type": "event"
  },
  {
   "anonymous": false,
@@ -642,6 +678,25 @@
     "internalType": "string",
     "name": "",
     "type": "string"
+   }
+  ],
+  "stateMutability": "view",
+  "type": "function"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes16",
+    "name": "orgId",
+    "type": "bytes16"
+   }
+  ],
+  "name": "alsoKnownAsOf",
+  "outputs": [
+   {
+    "internalType": "string[]",
+    "name": "",
+    "type": "string[]"
    }
   ],
   "stateMutability": "view",
@@ -1064,6 +1119,24 @@
    }
   ],
   "name": "revokeRole",
+  "outputs": [],
+  "stateMutability": "nonpayable",
+  "type": "function"
+ },
+ {
+  "inputs": [
+   {
+    "internalType": "bytes16",
+    "name": "orgId",
+    "type": "bytes16"
+   },
+   {
+    "internalType": "string[]",
+    "name": "uris",
+    "type": "string[]"
+   }
+  ],
+  "name": "setAlsoKnownAs",
   "outputs": [],
   "stateMutability": "nonpayable",
   "type": "function"

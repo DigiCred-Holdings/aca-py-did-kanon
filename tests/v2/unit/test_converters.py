@@ -11,6 +11,7 @@ import pytest
 from did_kanon.v2_0.converters import (
     DidDocumentError,
     build_did_document,
+    check_uri,
     did_document_to_struct,
     iso8601,
     status_name,
@@ -89,6 +90,12 @@ def test_did_document_only_used_contexts() -> None:
     assert "service" not in doc
 
 
+def test_also_known_as_is_shown_only_when_set() -> None:
+    links = ["did:web:a.example", "https://a.example"]
+    assert build_did_document(DID, chain_doc(), links)["alsoKnownAs"] == links
+    assert "alsoKnownAs" not in build_did_document(DID, chain_doc(), [])
+
+
 def test_struct_round_trip() -> None:
     original = chain_doc()
     doc = build_did_document(DID, original)
@@ -132,6 +139,71 @@ def test_struct_accepts_relative_ids() -> None:
 )
 def test_struct_rejects(doc: dict[str, Any]) -> None:
     with pytest.raises(DidDocumentError):
+        did_document_to_struct(DID, doc)
+
+
+ED_VM = {"id": "#key-1", "type": "Ed25519VerificationKey2020", "publicKeyBase58": base58.b58encode(ED_KEY).decode()}
+SERVICE = {"id": "#s", "type": "LinkedDomains", "serviceEndpoint": "https://x.example"}
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"alsoKnownAs": ["did:web:x.example"]}, "alsoKnownAs"),
+        ({"proof": {}}, "proof"),
+        ({"id": "did:web:x.example"}, "id must be"),
+        ({"controller": "did:web:x.example"}, "controller must be"),
+        ({"controller": [DID, "did:web:x.example"]}, "controller must be"),
+        ({"@context": ["https://www.w3.org/ns/did/v1", "https://x.example/ctx"]}, "@context"),
+        ({"@context": [{"x": "https://x.example/#x"}]}, "@context"),
+        ({"verificationMethod": [{**ED_VM, "controller": "did:web:x.example"}]}, "controller must be"),
+        ({"verificationMethod": [{**ED_VM, "revoked": "2026-01-01T00:00:00Z"}]}, "revoked"),
+        ({"verificationMethod": [{**ED_VM, "publicKeyMultibase": MULTIKEY}]}, "publicKeyBase58"),
+        ({"service": [{**SERVICE, "recipientKeys": ["#key-1"], "priority": 0}]}, "priority, recipientKeys"),
+    ],
+)
+def test_struct_refuses_members_the_chain_would_lose(change: dict[str, Any], message: str) -> None:
+    doc = {"@context": "https://www.w3.org/ns/did/v1", "id": DID, "controller": [DID], "verificationMethod": [ED_VM], "service": [SERVICE]}
+    did_document_to_struct(DID, doc)
+    with pytest.raises(DidDocumentError, match=message):
+        did_document_to_struct(DID, {**doc, **change})
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "did:web:a.example%3A3000:org",
+        "https://user@a.example:8443/p/a;b=1?q=/?&r=%20#frag",
+        "http://[2001:db8::1]:80/",
+        "wss://a.example",
+        "mailto:a@a.example",
+        "urn:uuid:17c4485e-033f-42db-8a1d-2c8934f1b07d",
+        "file:///a",
+        "https:///a.example",
+        "https://a.example:/",
+        "https://a.example:65535/",
+        "https://1.2.3.4./",
+        "https://0x7f.1/",
+        "https://[::ffff:1.2.3.4]/",
+        "https://1.2.3.4.example/",
+    ],
+)
+def test_check_uri_accepts(uri: str) -> None:
+    assert check_uri(uri, "uri") == uri
+
+
+@pytest.mark.parametrize(
+    "uri",
+    ["", "a.example", "/path", "//a.example/x", "#frag", "1http://a", "https://a.example/a b", "https://a.example/%zz",
+     "https://a.example/\n", "https://a.example/\u00e9", "https://a.example:port", "https://a.example/[x]", "https://a.example/#a#b", None, 1,
+     "https://", "https://a:99999/", "https://:80/", "wss://user@/", "https:?a", "https://[1.2]/", "https://[::::]/",
+     "https://256.1.1.1/", "https://1.2.3.999/", "https://1.2.3.4.5/", "https://a.1/", "https://a%2Fb/"],
+)  # fmt: skip
+def test_check_uri_refuses(uri: Any) -> None:
+    with pytest.raises(DidDocumentError, match="absolute URI"):
+        check_uri(uri, "uri")
+    doc = {"verificationMethod": [ED_VM], "service": [{**SERVICE, "serviceEndpoint": uri}]}
+    with pytest.raises(DidDocumentError, match="serviceEndpoint"):
         did_document_to_struct(DID, doc)
 
 

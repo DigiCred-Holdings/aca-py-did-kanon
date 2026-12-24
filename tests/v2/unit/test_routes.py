@@ -82,7 +82,7 @@ async def test_config_route_hides_secrets(service: KanonService) -> None:
     assert "secret" not in resp.text and "apikey" not in resp.text and KEY[2:] not in resp.text  # type: ignore[operator]
 
 
-@pytest.mark.parametrize("handler", [routes.get_config, routes.set_did_pq_key])
+@pytest.mark.parametrize("handler", [routes.get_config, routes.set_did_pq_key, routes.set_did_also_known_as])
 async def test_routes_require_auth(service: KanonService, handler: Any) -> None:
     with pytest.raises(web.HTTPUnauthorized):
         await handler(FakeRequest(await make_context(service, insecure=False)))
@@ -610,3 +610,28 @@ async def test_did_routes_work_without_mldsa_and_key_pq_says_what_to_install(
     resp = await routes.set_did_pq_key(FakeRequest(context))
     assert resp.status == 501 and body(resp) == {"error": "pqUnavailable", "message": PQ_UNAVAILABLE}
     assert chain["writes"] == 3
+
+
+async def test_also_known_as_route_sets_the_list_and_refuses_a_bad_one(
+    service: KanonService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = web.Application()
+    await routes.register(app)
+    path = ("PUT", "/did-kanon/v2/did/also-known-as")
+    assert path in {(r.method, r.resource.canonical) for r in app.router.routes() if r.resource}
+
+    context = await _did_context(service)
+    _fake_did_chain(service, monkeypatch, did_document_to_struct(DID, initial_document("8HH5gYEeNc3z7PYXmd54d4x6qAfCNrqQqEB3nS7Zfu7K", None)))
+    written: list[Any] = []
+
+    async def set_also_known_as(signer: Any, uris: list[str]) -> TxResult:
+        written.append(uris)
+        return TxResult("0x5", 6, 7)
+
+    monkeypatch.setattr(service.client, "set_also_known_as", set_also_known_as)
+    resp = await routes.set_did_also_known_as(FakeRequest(context, {"also_known_as": ["did:web:a.example"]}))
+    assert resp.status == 200 and body(resp)["tx_hash"] == "0x5" and written == [["did:web:a.example"]]
+    for bad in (None, {}, {"also_known_as": None}, {"also_known_as": ["a.example"]}):
+        resp = await routes.set_did_also_known_as(FakeRequest(context, bad))
+        assert resp.status == 400 and body(resp)["error"] == "writeRejected"
+    assert len(written) == 1

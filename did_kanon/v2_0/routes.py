@@ -57,6 +57,10 @@ class UpdateDidSchema(OpenAPISchema):
     services = fields.List(fields.Dict(), required=False, allow_none=True)
 
 
+class AlsoKnownAsSchema(OpenAPISchema):
+    also_known_as = fields.List(fields.Str(), required=True)
+
+
 class AddressSchema(OpenAPISchema):
     address = fields.Str(required=True)
 
@@ -233,6 +237,17 @@ async def update_did(request: web.Request) -> web.Response:
     registrar = KanonOrgDidRegistrar(_service(request))
     body = await _body(request)
     result = await registrar.update(context.profile, document=body.get("document"), services=body.get("services"))
+    return web.json_response(result.serialize())
+
+
+@docs(tags=[TAG], summary="Replace the alsoKnownAs list of this org's DID (org admin), an empty list clears it")
+@request_schema(AlsoKnownAsSchema())
+@tenant_authentication
+@kanon_errors
+async def set_did_also_known_as(request: web.Request) -> web.Response:
+    context: AdminRequestContext = request["context"]
+    uris = (await _body(request)).get("also_known_as")
+    result = await KanonOrgDidRegistrar(_service(request)).set_also_known_as(context.profile, uris)
     return web.json_response(result.serialize())
 
 
@@ -560,6 +575,7 @@ async def register(app: web.Application) -> None:
             web.get(f"{PREFIX}/org", get_org, allow_head=False),
             web.post(f"{PREFIX}/did", register_did),
             web.put(f"{PREFIX}/did", update_did),
+            web.put(f"{PREFIX}/did/also-known-as", set_did_also_known_as),
             web.post(f"{PREFIX}/did/rotate-key", rotate_did_key),
             web.post(f"{PREFIX}/did/key-pq", set_did_pq_key),
             web.post(f"{PREFIX}/org/members", invite_member),

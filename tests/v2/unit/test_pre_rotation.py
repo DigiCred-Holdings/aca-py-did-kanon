@@ -197,7 +197,7 @@ async def test_handover_writes_are_refused_unsent_while_a_next_admin_is_committe
     assert len(node.estimates) == 2 and node.sent == []
 
 
-def did_node(version_of: Answer) -> RegistryNode:
+def did_node(version_of: Answer, also_known_as: Answer = (["string[]"], [[]])) -> RegistryNode:
     kid = fragment_to_bytes32("key-1")
     doc = ([(kid, 0, b"\x01" * 32)], [kid], [kid], [], [], [], [])
     return RegistryNode(
@@ -206,6 +206,7 @@ def did_node(version_of: Answer) -> RegistryNode:
             "getDid(bytes16)": ([f"({DOC},uint8,uint64,uint64)"], [(doc, 2, 1_700_000_000, 1_700_000_100)]),
             "stateOf(bytes16)": (["uint8", "uint8"], [2, 2]),
             "versionOf(bytes16)": version_of,
+            "alsoKnownAsOf(bytes16)": also_known_as,
         }
     )
 

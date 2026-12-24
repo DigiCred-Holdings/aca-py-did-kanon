@@ -17,6 +17,7 @@ from did_kanon.v2_0.converters import (
     VM_TYPES,
     DidDocumentError,
     build_did_document,
+    check_uri,
     did_document_to_struct,
     multibase_b58,
 )
@@ -119,18 +120,16 @@ def _primary_verkey(document: dict[str, Any]) -> Optional[str]:
     return None
 
 
-def _with_primary_key(document: dict[str, Any], verkey: str) -> dict[str, Any]:
-    out = dict(document)
-    vms = [dict(vm) for vm in document.get("verificationMethod", [])]
-    primary = [vm for vm in vms if str(vm.get("id", "")).endswith(f"#{PRIMARY_KEY_FRAGMENT}")]
-    if not primary:
-        raise KanonWriteRejected(f"the DID document on chain has no #{PRIMARY_KEY_FRAGMENT} to rotate")
-    for vm in primary:
-        vm.pop("publicKeyBase58", None)
-        vm["type"] = "Ed25519VerificationKey2020"
-        vm["publicKeyMultibase"] = multibase_b58(_ED25519_MULTICODEC, b58_to_bytes(verkey))
-    out["verificationMethod"] = vms
-    return out
+def _with_primary_key(doc: Any, verkey: str) -> tuple[Any, ...]:
+    """Swaps #key-1 in the chain struct, so a rotation never fails on, or changes, an entry another client wrote."""
+    primary_id = fragment_to_bytes32(PRIMARY_KEY_FRAGMENT)
+    primary = (primary_id, VM_TYPES.index("Ed25519VerificationKey2020"), b58_to_bytes(verkey))
+    vms = [
+        primary if bytes(vm.id) == primary_id else (bytes(vm.id), int(vm.vmType), bytes(vm.publicKey))
+        for vm in doc.verificationMethods
+    ]
+    relationships = [[bytes(ref) for ref in getattr(doc, chain_key)] for chain_key, _w3c_key in RELATIONSHIPS]
+    return (vms, *relationships, [(bytes(s.id), s.serviceType, s.endpoint) for s in doc.services])
 
 
 async def _bind_primary_kid(wallet: BaseWallet, did: str, verkey: str) -> None:
@@ -295,6 +294,8 @@ class KanonOrgDidRegistrar:
     ) -> DidWriteResult:
         if document is None and services is None:
             raise KanonWriteRejected("pass a document or a services list")
+        if document is not None and "alsoKnownAs" in document:
+            raise KanonWriteRejected("take alsoKnownAs out of the document, set it with PUT /did-kanon/v2/did/also-known-as")
         signer = await self._service.signer(profile)
         did = signer.org_did
         async with _did_write_lock(did):
@@ -309,6 +310,19 @@ class KanonOrgDidRegistrar:
                 struct = _to_struct(did, document)
                 _refuse_pq_key_relationships(struct)
             tx = await self._service.client.update_did(signer, struct)
+            return await self._result(did, tx)
+
+    async def set_also_known_as(self, profile: Profile, uris: Any) -> DidWriteResult:
+        if not isinstance(uris, list):
+            raise KanonWriteRejected("also_known_as must be a list of URIs, an empty one clears it")
+        try:
+            checked = [check_uri(uri, f"also_known_as[{i}]") for i, uri in enumerate(uris)]
+        except DidDocumentError as err:
+            raise KanonWriteRejected(str(err)) from err
+        signer = await self._service.signer(profile)
+        did = signer.org_did
+        async with _did_write_lock(did):
+            tx = await self._service.client.set_also_known_as(signer, checked)
             return await self._result(did, tx)
 
     async def _check_primary_key(self, profile: Profile, did: str, document: dict[str, Any]) -> None:
@@ -359,8 +373,8 @@ class KanonOrgDidRegistrar:
                 if pending is None:
                     pending = (await wallet.create_key(ED25519)).verkey
                     await wallet.replace_local_did_metadata(did, {**local.metadata, NEXT_VERKEY: pending})
-            document = {k: v for k, v in _with_primary_key(resolved.value, pending).items() if k not in ("@context", "id", "controller")}
-            tx = await self._service.client.update_did(signer, _to_struct(did, document))
+            current = await self._service.client.get_did_record(did)
+            tx = await self._service.client.update_did(signer, _with_primary_key(current.doc, pending))
             async with profile.session() as session:
                 await _finish_rotation(session.inject(BaseWallet), did, pending)
             return await self._result(did, tx, pending)
