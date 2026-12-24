@@ -120,16 +120,17 @@ class KanonRevocationListener:
 
     async def _exchange_gone(self, profile: Profile, leaf_record: KanonLeafRecord) -> None:
         # attr_names is set by prepare_issue, so the credential may have gone out before the exchange was removed.
-        if leaf_record.error is not None:
-            return
-        leaf_record.error = (
-            "the credential exchange is gone, so the leaf cannot be built. "
-            "If the credential was issued, it has no leaf and cannot be revoked"
-        )
-        async with profile.session() as session:
-            await leaf_record.save(session)
-        LOGGER.warning("did:kanon: KNR-2 leaf of %s cannot be built: %s", leaf_record.cred_ex_id, leaf_record.error)
-        await emit(profile, "failed", {"cred_ex_id": leaf_record.cred_ex_id, "error": leaf_record.error})
+        async with self._batcher.lock(profile, leaf_record.cred_def_id), profile.session() as session:
+            fresh = await KanonLeafRecord.retrieve(session, leaf_record.cred_ex_id)
+            if fresh is None or fresh.state != "committed" or fresh.error is not None:
+                return
+            fresh.error = (
+                "the credential exchange is gone, so the leaf cannot be built. "
+                "If the credential was issued, it has no leaf and cannot be revoked"
+            )
+            await fresh.save(session)
+        LOGGER.warning("did:kanon: KNR-2 leaf of %s cannot be built: %s", fresh.cred_ex_id, fresh.error)
+        await emit(profile, "failed", {"cred_ex_id": fresh.cred_ex_id, "error": fresh.error})
 
     async def on_request_received(self, profile: Profile, record: V20CredExRecord) -> None:
         await self._capture(profile, record)
@@ -144,9 +145,13 @@ class KanonRevocationListener:
         if leaf_record is None or leaf_record.state != "committed" or leaf_record.attr_names is not None:
             return
         await self._check_room(profile, leaf_record.cred_def_id)
-        leaf_record.attr_names = list(await self._service.client.cred_def_attr_names(leaf_record.cred_def_id))
-        async with profile.session() as session:
-            await leaf_record.save(session)
+        attr_names = list(await self._service.client.cred_def_attr_names(leaf_record.cred_def_id))
+        # A revoke can land during the reads above, and saving the record read before them would undo it.
+        async with self._batcher.lock(profile, leaf_record.cred_def_id), profile.session() as session:
+            fresh = await KanonLeafRecord.retrieve(session, leaf_record.cred_ex_id)
+            if fresh is not None and fresh.state == "committed":
+                fresh.attr_names = attr_names
+                await fresh.save(session)
 
     async def _check_standing(self, cred_def_id: str) -> None:
         """Under a revocable cred def a SUSPENDED org, DID or cred def still issues, and its leaf waits for
