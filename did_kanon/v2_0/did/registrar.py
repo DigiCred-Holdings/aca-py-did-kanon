@@ -120,14 +120,17 @@ def _primary_verkey(document: dict[str, Any]) -> Optional[str]:
     return None
 
 
-def _with_primary_key(doc: Any, verkey: str) -> tuple[Any, ...]:
+def _with_primary_key(doc: Any, old: str, new: str) -> tuple[Any, ...]:
     """Swaps #key-1 in the chain struct, so a rotation never fails on, or changes, an entry another client wrote."""
-    primary_id = fragment_to_bytes32(PRIMARY_KEY_FRAGMENT)
-    primary = (primary_id, VM_TYPES.index("Ed25519VerificationKey2020"), b58_to_bytes(verkey))
-    vms = [
-        primary if bytes(vm.id) == primary_id else (bytes(vm.id), int(vm.vmType), bytes(vm.publicKey))
-        for vm in doc.verificationMethods
-    ]
+    held, primary = (
+        (fragment_to_bytes32(PRIMARY_KEY_FRAGMENT), VM_TYPES.index("Ed25519VerificationKey2020"), b58_to_bytes(verkey))
+        for verkey in (old, new)
+    )
+    vms = [(bytes(vm.id), int(vm.vmType), bytes(vm.publicKey)) for vm in doc.verificationMethods]
+    # This struct can be newer than the document the caller checked.
+    if held not in vms:
+        raise KanonWriteRejected(f"#{PRIMARY_KEY_FRAGMENT} on chain changed during the rotation, it cannot be rotated here")
+    vms = [primary if vm == held else vm for vm in vms]
     relationships = [[bytes(ref) for ref in getattr(doc, chain_key)] for chain_key, _w3c_key in RELATIONSHIPS]
     return (vms, *relationships, [(bytes(s.id), s.serviceType, s.endpoint) for s in doc.services])
 
@@ -374,7 +377,7 @@ class KanonOrgDidRegistrar:
                     pending = (await wallet.create_key(ED25519)).verkey
                     await wallet.replace_local_did_metadata(did, {**local.metadata, NEXT_VERKEY: pending})
             current = await self._service.client.get_did_record(did)
-            tx = await self._service.client.update_did(signer, _with_primary_key(current.doc, pending))
+            tx = await self._service.client.update_did(signer, _with_primary_key(current.doc, local.verkey, pending))
             async with profile.session() as session:
                 await _finish_rotation(session.inject(BaseWallet), did, pending)
             return await self._result(did, tx, pending)

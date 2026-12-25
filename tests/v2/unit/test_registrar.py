@@ -244,6 +244,18 @@ async def test_rotate_key_refuses_a_chain_key_the_wallet_does_not_hold(profile: 
     assert service.client.updates == []
 
 
+@pytest.mark.parametrize("removed", [False, True])
+async def test_rotate_key_refuses_when_key_1_changes_after_the_check(profile: Profile, removed: bool) -> None:
+    service, _old = await _registered(profile)
+    vms, *rest = service.client.raw
+    key_id, vm_type, _key = vms[0]
+    other = b58_to_bytes(await _new_key(await _profile()))
+    service.client.raw = ([] if removed else [(key_id, vm_type, other)], *rest)
+    with pytest.raises(KanonWriteRejected, match="cannot be rotated here"):
+        await KanonOrgDidRegistrar(service).rotate_key(profile)  # type: ignore[arg-type]
+    assert service.client.updates == []
+
+
 async def test_put_did_cannot_swap_key_1_to_a_key_the_wallet_did_does_not_use(profile: Profile) -> None:
     service, old = await _registered(profile)
     registrar = KanonOrgDidRegistrar(service)  # type: ignore[arg-type]

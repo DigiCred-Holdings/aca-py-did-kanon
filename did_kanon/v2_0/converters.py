@@ -62,6 +62,7 @@ _URI_RE = re.compile(
 )
 # `new URL` in the SDK skips any number of slashes after a web scheme, so `https:///a` has the host `a`.
 _WEB_RE = re.compile(r"(?:https?|wss?):/*(?:[^/?#]*@)?(\[[^\]]*\]|[^:/?#]*)(?::([0-9]*))?(?:[/?#].*)?", re.IGNORECASE)
+_WEB_SCHEME_RE = re.compile(r"(?:https?|wss?):", re.IGNORECASE)
 _BAD_HOST_RE = re.compile(r"[\x00-\x20\x7f#%/:<>?@\[\\\]^|]")
 _IPV4_PART_RE = re.compile(r"0[xX][0-9A-Fa-f]*|[0-9]+")
 
@@ -236,7 +237,7 @@ def _is_web_host(host: str) -> bool:
 def _is_absolute_uri(value: str) -> bool:
     if _URI_RE.fullmatch(value) is None:
         return False
-    if re.match(r"(?:https?|wss?):", value, re.IGNORECASE) is None:
+    if _WEB_SCHEME_RE.match(value) is None:
         return True
     web = _WEB_RE.fullmatch(value)
     try:
