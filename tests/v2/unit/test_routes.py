@@ -82,7 +82,7 @@ async def test_config_route_hides_secrets(service: KanonService) -> None:
     assert "secret" not in resp.text and "apikey" not in resp.text and KEY[2:] not in resp.text  # type: ignore[operator]
 
 
-@pytest.mark.parametrize("handler", [routes.get_config, routes.set_did_pq_key])
+@pytest.mark.parametrize("handler", [routes.get_config, routes.get_schemas, routes.set_did_pq_key])
 async def test_routes_require_auth(service: KanonService, handler: Any) -> None:
     with pytest.raises(web.HTTPUnauthorized):
         await handler(FakeRequest(await make_context(service, insecure=False)))

@@ -214,3 +214,17 @@ def test_pq_key_is_off_unless_turned_on() -> None:
     assert KanonV2Config.from_environment({**env, "KANON_PQ_KEY": "true"}).pq_key is True
     with pytest.raises(KanonConfigError, match="pq_key"):
         make(pq_key="maybe")
+
+
+def test_explorer_url_is_off_unless_set() -> None:
+    assert make().explorer_url is None and make().redacted()["explorer_url"] is None
+    env = {"KANON_CHAIN_ID": "1947", "KANON_RPC_URLS": "https://a.example", "KANON_RESOLVER_REGISTRY": BASE["resolver_registry"], "KANON_VDR": "ncedu"}
+    assert KanonV2Config.from_environment({**env, "KANON_EXPLORER_URL": ""}).explorer_url is None
+    c = KanonV2Config.from_environment({**env, "KANON_EXPLORER_URL": "https://explorer.example"})
+    assert c.explorer_url == c.redacted()["explorer_url"] == "https://explorer.example"
+
+
+@pytest.mark.parametrize("url", ["explorer.example", "ftp://explorer.example", "http://explorer.example"])
+def test_explorer_url_follows_the_rpc_url_rules(url: str) -> None:
+    with pytest.raises(KanonConfigError, match="explorer_url"):
+        make(explorer_url=url)

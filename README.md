@@ -18,6 +18,7 @@ The plugin entry point (`did_kanon`) loads `did_kanon.v2_0` only. `did_kanon.v1_
 | `did_kanon.v2_0.anoncreds.registry` | `BaseAnonCredsResolver` and `BaseAnonCredsRegistrar` for schemas and cred defs |
 | `did_kanon.v2_0.anoncreds.verifier` | VER-001 and VER-002 checks on every AnonCreds presentation |
 | `did_kanon.v2_0.revocation` | KNR-2 revocation: Poseidon, encoding, leaf records, issuance capture, batcher, VER-002 |
+| `did_kanon.v2_0.explorer` | the list of the VDR's approved schemas, read from the block explorer |
 | `did_kanon.v2_0.routes` | admin routes for the org DID, membership and KNR-2 revocation |
 
 ## Install
@@ -57,9 +58,10 @@ did_kanon:
   # allow_insecure_rpc: true  # plain http to a non loopback host, private networks only (http://besu:8545)
   # rpc_write_urls: ["https://rpc-write.example"]   # write host, see below
   # rpc_write_token: "${KANON_RPC_WRITE_TOKEN}"
+  # explorer_url: https://explorer.example   # Blockscout of this chain, only for GET /schemas
 ```
 
-The same settings can come from `KANON_CHAIN_ID`, `KANON_RPC_URLS` (comma separated), `KANON_RESOLVER_REGISTRY`, `KANON_VDR`, `KANON_OPERATOR_KEY`, `KANON_ORG_ID`, `KANON_KEY_BACKEND`, `KANON_KEY_PREFIX`, `KANON_KEY_AWS_REGION`, `KANON_KEY_AWS_ENDPOINT`, `KANON_KEY_AWS_ACCESS_KEY_ID`, `KANON_KEY_AWS_SECRET_ACCESS_KEY` (both unset uses the default AWS credentials, like an instance role), `KANON_KEY_VAULT_URL`, `KANON_VER001`, `KANON_BATCH_INTERVAL_S`, `KANON_RPC_TIMEOUT_SECONDS`, `KANON_ALLOW_INSECURE_RPC`, `KANON_RPC_WRITE_URLS` (comma separated), `KANON_RPC_WRITE_TOKEN` and `KANON_PQ_KEY`.
+The same settings can come from `KANON_CHAIN_ID`, `KANON_RPC_URLS` (comma separated), `KANON_RESOLVER_REGISTRY`, `KANON_VDR`, `KANON_OPERATOR_KEY`, `KANON_ORG_ID`, `KANON_KEY_BACKEND`, `KANON_KEY_PREFIX`, `KANON_KEY_AWS_REGION`, `KANON_KEY_AWS_ENDPOINT`, `KANON_KEY_AWS_ACCESS_KEY_ID`, `KANON_KEY_AWS_SECRET_ACCESS_KEY` (both unset uses the default AWS credentials, like an instance role), `KANON_KEY_VAULT_URL`, `KANON_VER001`, `KANON_BATCH_INTERVAL_S`, `KANON_RPC_TIMEOUT_SECONDS`, `KANON_ALLOW_INSECURE_RPC`, `KANON_RPC_WRITE_URLS` (comma separated), `KANON_RPC_WRITE_TOKEN`, `KANON_PQ_KEY` and `KANON_EXPLORER_URL`.
 
 - `rpc_urls` must be `https`, or `http` to `localhost`, `127.0.0.1` or `[::1]`. A compose network that reaches Besu over plain `http://besu:8545` needs `allow_insecure_rpc: true`, and the plugin logs a warning at startup. Every read trusts the RPC answer, so a plain http hop off a private network lets anyone on the path change it.
 - A Kanon network built from `kanon-vdr-besu-genesis` serves reads on a public gateway that refuses `eth_sendRawTransaction`, and writes on a separate host that needs `Authorization: Bearer <token>` from an allowlisted IP. Set `rpc_write_urls` to the write host and `rpc_write_token` to its token. Transactions and the reads that serve them (estimate, nonce, fees, receipt) then go only to `rpc_write_urls`, with the header, and never fail over to `rpc_urls`. Other reads stay on `rpc_urls` without the header. Without `rpc_write_urls`, `rpc_urls` is used for both and gets the header, which fits an agent pointed only at the write host (it serves reads too) or at its own non validating node. The token must match `[A-Za-z0-9_-]{32,}`, is only sent over https or to loopback, and never appears in logs or `GET /config` (`rpc_write_token_set` says whether it is set). Put the agent's egress IPs in the write host's `rpc_write_allowed_cidrs`.
@@ -86,6 +88,7 @@ All under `/did-kanon/v2`, tenant authenticated.
 | `GET /config` | settings without secrets |
 | `GET /key`, `POST /key` | signing address, create or import a per tenant key. Importing a different key over an existing one returns 409 `keyExists` unless the body sets `replace: true`. Importing the key the tenant already holds returns its address |
 | `GET /org` | the signer's org from the chain |
+| `GET /schemas` | `{results: [{schema_id, name, version, kind, owner: {org_id, name}, allowed}]}`: every `APPROVED` schema of an `APPROVED` org in the agent's VDR, governed ones first. `allowed` is true when this tenant's org owns the schema (`ORG_OWNED`) or has an `APPROVED` grant. It is read from the Blockscout in `explorer_url` and is only for display, everything done with a schema id reads the chain. 501 `explorerNotConfigured` without `explorer_url`. 502, never a partial list, when the explorer fails, is more than 150 blocks behind or does not have every block |
 | `POST /did`, `PUT /did` | register the org DID (`PENDING`), update its document (org admin). `PUT /did` keeps `#key-1` on the key the wallet signs as the DID with, a document that changes it is refused |
 | `POST /did/rotate-key` | DID-level key rotation (org admin): a new Ed25519 wallet key becomes `#key-1` on chain, then the wallet DID record and its `#key-1` kid move to it. Returns `{did, did_status, tx_hash, block_number, did_document, verkey}` with the new `verkey`. A retry after a lost receipt or a crash reuses the same new key and finishes the wallet step. Peers that cached the old key must resolve the DID again |
 | `POST /did/key-pq` | add the ML-DSA-44 `#key-pq` to the org DID, or replace it with a new key (org admin), see "key-pq" below. Returns `{did, did_status, tx_hash, block_number, did_document}` |

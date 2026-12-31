@@ -71,13 +71,19 @@ class KanonV2Config:
     batch_interval_s: int = 5
     allow_insecure_rpc: bool = False
     pq_key: bool = False
+    explorer_url: Optional[str] = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.chain_id, int) or isinstance(self.chain_id, bool) or self.chain_id <= 0:
             raise KanonConfigError("chain_id must be a positive integer")
         if not self.rpc_urls:
             raise KanonConfigError("rpc_urls must list at least one RPC URL")
-        for name, urls in (("rpc_urls", self.rpc_urls), ("rpc_write_urls", self.rpc_write_urls)):
+        explorer = (self.explorer_url,) if self.explorer_url else ()
+        for name, urls in (
+            ("rpc_urls", self.rpc_urls),
+            ("rpc_write_urls", self.rpc_write_urls),
+            ("explorer_url", explorer),
+        ):
             for url in urls:
                 parts = urlsplit(url)
                 if parts.scheme not in ("http", "https") or not parts.hostname:
@@ -148,6 +154,7 @@ class KanonV2Config:
             "ver001": self.ver001,
             "allow_insecure_rpc": self.allow_insecure_rpc,
             "pq_key": self.pq_key,
+            "explorer_url": redact_url(self.explorer_url) if self.explorer_url else None,
         }
 
     @property
@@ -185,6 +192,7 @@ class KanonV2Config:
             batch_interval_s=_int(settings.get("batch_interval_s", 5), "batch_interval_s"),
             allow_insecure_rpc=_bool(settings.get("allow_insecure_rpc"), "allow_insecure_rpc"),
             pq_key=_bool(settings.get("pq_key"), "pq_key"),
+            explorer_url=_optional_str(settings.get("explorer_url")),
         )
 
     @classmethod
@@ -220,6 +228,7 @@ class KanonV2Config:
                 "batch_interval_s": e.get("KANON_BATCH_INTERVAL_S") or 5,
                 "allow_insecure_rpc": e.get("KANON_ALLOW_INSECURE_RPC"),
                 "pq_key": e.get("KANON_PQ_KEY"),
+                "explorer_url": e.get("KANON_EXPLORER_URL"),
             }
         )
 

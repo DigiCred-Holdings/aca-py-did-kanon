@@ -24,6 +24,7 @@ from web3 import Web3
 from did_kanon.v2_0.anoncreds.verifier import authorizer, check_presentation, presentation_pairs
 from did_kanon.v2_0.did.registrar import KanonOrgDidRegistrar
 from did_kanon.v2_0.errors import KanonError, KanonNotFound, KanonWriteRejected, http_status_for
+from did_kanon.v2_0.explorer import list_schemas
 from did_kanon.v2_0.identifiers import is_uuid_v4, parse_object_id
 from did_kanon.v2_0.revocation.records import KanonLeafRecord
 from did_kanon.v2_0.revocation.verifier import (
@@ -210,6 +211,22 @@ async def get_org(request: web.Request) -> web.Response:
     org["signer"] = {"address": address, **await service.client.membership(org_uuid, address)}
     org["pending_admin"] = await service.client.pending_admin(org_uuid)
     return web.json_response(org)
+
+
+@docs(tags=[TAG], summary="The approved schemas of this agent's VDR, and whether this tenant's org may use each one")
+@tenant_authentication
+@kanon_errors
+async def get_schemas(request: web.Request) -> web.Response:
+    context: AdminRequestContext = request["context"]
+    service = _service(request)
+    url = service.config.explorer_url
+    if url is None:
+        return _error(501, "explorerNotConfigured", "set explorer_url (KANON_EXPLORER_URL) to list the schemas")
+    tenant = tenant_ref_of(context.profile)
+    # has_key raises when the key store is down. get_address would say that the tenant has no key.
+    address = await service.keys.get_address(tenant) if await service.keys.has_key(tenant) else None
+    org_uuid = await service.client.org_of(address) if address else None
+    return web.json_response({"results": await list_schemas(service.client, url, org_uuid)})
 
 
 @docs(tags=[TAG], summary="Register this org's DID (org admin), PENDING until VDR governance approves it")
@@ -558,6 +575,7 @@ async def register(app: web.Application) -> None:
             web.get(f"{PREFIX}/key", get_key, allow_head=False),
             web.post(f"{PREFIX}/key", put_key),
             web.get(f"{PREFIX}/org", get_org, allow_head=False),
+            web.get(f"{PREFIX}/schemas", get_schemas, allow_head=False),
             web.post(f"{PREFIX}/did", register_did),
             web.put(f"{PREFIX}/did", update_did),
             web.post(f"{PREFIX}/did/rotate-key", rotate_did_key),
