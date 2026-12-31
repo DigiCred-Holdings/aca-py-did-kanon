@@ -198,7 +198,7 @@ def test_check_uri_accepts(uri: str) -> None:
     ["", "a.example", "/path", "//a.example/x", "#frag", "1http://a", "https://a.example/a b", "https://a.example/%zz",
      "https://a.example/\n", "https://a.example/\u00e9", "https://a.example:port", "https://a.example/[x]", "https://a.example/#a#b", None, 1,
      "https://", "https://a:99999/", "https://:80/", "wss://user@/", "https:?a", "https://[1.2]/", "https://[::::]/",
-     "https://256.1.1.1/", "https://1.2.3.999/", "https://1.2.3.4.5/", "https://a.1/", "https://a%2Fb/"],
+     "https://256.1.1.1/", "https://1.2.3.999/", "https://1.2.3.4.5/", "https://a.1/", "https://a%2Fb/", "https://a%FF.example/"],
 )  # fmt: skip
 def test_check_uri_refuses(uri: Any) -> None:
     with pytest.raises(DidDocumentError, match="absolute URI"):

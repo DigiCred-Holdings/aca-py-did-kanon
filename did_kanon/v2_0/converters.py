@@ -229,7 +229,7 @@ def _is_web_host(host: str) -> bool:
     if host.startswith("["):
         IPv6Address(host[1:-1])
         return True
-    host = unquote(host)
+    host = unquote(host, errors="strict")
     if not host or _BAD_HOST_RE.search(host):
         return False
     parts = host.removesuffix(".").split(".")
