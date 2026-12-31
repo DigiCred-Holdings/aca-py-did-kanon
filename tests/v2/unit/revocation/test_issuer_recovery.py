@@ -230,10 +230,33 @@ async def test_a_revoke_while_the_issue_is_prepared_stays_revoked(env: Env, monk
         return await read_names(cred_def_id)
 
     monkeypatch.setattr(env.client, "cred_def_attr_names", revoked_meanwhile)
-    await env.listener.prepare_issue(env.profile, record)
+    with pytest.raises(KanonWriteRejected, match="is revoked"):
+        await env.listener.prepare_issue(env.profile, record)
     await env.listener.on_credential_issued(env.profile, record)
     await env.batcher.flush(env.profile, CRED_DEF)
     assert (await env.record(record.cred_ex_id)).state == "revoked" and env.client.inserts == []
+
+
+@pytest.mark.parametrize("during_prepare", [True, False])
+async def test_a_credential_revoked_before_issue_never_goes_out(
+    env: Env, monkeypatch: pytest.MonkeyPatch, during_prepare: bool
+) -> None:
+    record = exchange(env.profile, HOLDER["entropy"], values=HOLDER["values"])
+    manager, issued_calls = hooked_manager(env, monkeypatch, record)
+    await manager.receive_request(None, None, None)  # type: ignore[arg-type]
+    read_names = env.client.cred_def_attr_names
+
+    async def revoked_meanwhile(cred_def_id: str) -> Any:
+        await env.batcher.revoke_cred_exs(env.profile, [record.cred_ex_id])
+        return await read_names(cred_def_id)
+
+    if during_prepare:
+        monkeypatch.setattr(env.client, "cred_def_attr_names", revoked_meanwhile)
+    else:
+        await env.batcher.revoke_cred_exs(env.profile, [record.cred_ex_id])
+    with pytest.raises(V20CredManagerError, match="is revoked"):
+        await manager.issue_credential(record)
+    assert issued_calls == [] and (await env.record(record.cred_ex_id)).state == "revoked"
 
 
 async def test_a_revoke_while_resume_finds_the_exchange_gone_stays_revoked(

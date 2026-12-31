@@ -53,6 +53,7 @@ _PATCH_FLAG = "_kanon_knr2"
 # A queued backlog can only fill a registry that is nearly full, so the backlog is counted only then.
 _BACKLOG_WINDOW = 1 << 16
 PREPARE_RETRY_DELAYS_S = (1.0, 2.0)
+REVOKED = "the credential is revoked, so it is not issued"
 
 
 def _attachment(message: Any) -> Optional[dict[str, Any]]:
@@ -136,12 +137,14 @@ class KanonRevocationListener:
         await self._capture(profile, record)
 
     async def prepare_issue(self, profile: Profile, record: V20CredExRecord) -> None:
-        """Runs before the credential is built. Raises KanonError when the chain cannot be read, or when the
-        issuer can no longer issue under the cred def."""
+        """Runs before the credential is built. Raises KanonError when the chain cannot be read, when the
+        issuer can no longer issue under the cred def, or when the credential is already revoked."""
         cred_def_id, _requested = _cred_def_ids(record)
         if _is_kanon(cred_def_id):
             await self._check_standing(cred_def_id)
         leaf_record = await self._capture(profile, record)
+        if leaf_record is not None and leaf_record.state == "revoked":
+            raise KanonWriteRejected(REVOKED)
         if leaf_record is None or leaf_record.state != "committed" or leaf_record.attr_names is not None:
             return
         await self._check_room(profile, leaf_record.cred_def_id)
@@ -149,6 +152,8 @@ class KanonRevocationListener:
         # A revoke can land during the reads above, and saving the record read before them would undo it.
         async with self._batcher.lock(profile, leaf_record.cred_def_id), profile.session() as session:
             fresh = await KanonLeafRecord.retrieve(session, leaf_record.cred_ex_id)
+            if fresh is not None and fresh.state == "revoked":
+                raise KanonWriteRejected(REVOKED)
             if fresh is not None and fresh.state == "committed":
                 fresh.attr_names = attr_names
                 await fresh.save(session)
