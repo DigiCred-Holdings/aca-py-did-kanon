@@ -248,6 +248,15 @@ async def test_the_schemas_of_an_org_that_is_not_approved_are_left_out(
     assert len(out["results"]) == 4 + len(school)
 
 
+async def test_nothing_is_allowed_for_a_tenant_whose_org_is_suspended(
+    explorer: Explorer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fill(explorer)
+    explorer.org_status(COLLEGE, SUSPENDED)
+    status, out = await get_schemas(make_service(monkeypatch, COLLEGE, explorer.url))
+    assert status == 200 and [s["allowed"] for s in out["results"]] == [False] * 5
+
+
 async def test_a_tenant_without_a_key_gets_the_list_and_a_key_store_that_is_down_does_not(
     explorer: Explorer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -325,7 +334,12 @@ async def hangs() -> web.Response:
 
 @pytest.mark.parametrize(
     "failure,reason",
-    [(html, "text/html"), (bad_gateway, "Bad Gateway"), (refused, "Invalid address format"), (hangs, "TimeoutError")],
+    [
+        (html, "ContentTypeError"),
+        (bad_gateway, "ClientResponseError"),
+        (refused, "Invalid address format"),
+        (hangs, "TimeoutError"),
+    ],
 )
 async def test_an_explorer_that_is_down_is_an_error(
     explorer: Explorer, monkeypatch: pytest.MonkeyPatch, failure: Callable[[], Awaitable[web.Response]], reason: str
@@ -340,6 +354,11 @@ async def test_an_explorer_that_is_down_is_an_error(
 async def test_an_explorer_that_cannot_be_reached_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
     status, out = await get_schemas(make_service(monkeypatch, COLLEGE, "http://127.0.0.1:1"))
     assert (status, out["error"]) == (502, "internalError")
+
+
+async def test_an_error_does_not_show_the_path_of_the_url(explorer: Explorer, monkeypatch: pytest.MonkeyPatch) -> None:
+    status, out = await get_schemas(make_service(monkeypatch, COLLEGE, explorer.url + "/secret"))
+    assert (status, out["message"]) == (502, f"explorer {explorer.url} failed: ClientResponseError")
 
 
 def behind(e: Explorer) -> None:

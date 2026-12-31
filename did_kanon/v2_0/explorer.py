@@ -46,16 +46,24 @@ async def list_schemas(client: KanonClient, url: str, org_uuid: Optional[str]) -
     except KanonError:
         raise
     except Exception as err:
-        raise KanonInternalError(f"explorer {redact_url(url)} failed: {type(err).__name__}: {err}") from err
+        # The tenant sees this message, and the text of an aiohttp error has the full URL.
+        raise KanonInternalError(f"explorer {redact_url(url)} failed: {type(err).__name__}") from err
 
 
 def _approved(
     vdr: str, org_events: list[dict[str, Any]], schema_events: list[dict[str, Any]], tenant_org: Optional[bytes]
 ) -> list[dict[str, Any]]:
-    org_names = {e["args"]["orgId"]: e["args"]["name"] for e in org_events if e["event"] == "OrgRegistered"}
-    org_status = {
-        e["args"]["orgId"]: status_name(e["args"]["to"]) for e in org_events if e["event"] == "OrgStatusChanged"
-    }
+    org_names: dict[bytes, str] = {}
+    org_status: dict[bytes, str] = {}
+    for e in org_events:
+        event, args = e["event"], e["args"]
+        if event == "OrgRegistered":
+            org_names[args["orgId"]], org_status[args["orgId"]] = args["name"], status_name(args["status"])
+        elif event == "OrgStatusChanged":
+            org_status[args["orgId"]] = status_name(args["to"])
+    # The chain refuses a cred def if the tenant's org or the schema's owner is not APPROVED.
+    if tenant_org and org_status.get(tenant_org) != "APPROVED":
+        tenant_org = None
     schemas: dict[tuple[bytes, bytes], dict[str, Any]] = {}
     for e in schema_events:
         event, args = e["event"], e["args"]
@@ -77,11 +85,8 @@ def _approved(
             schema = schemas[args["ownerOrgId"], args["schemaId"]]
             if args["granteeOrgId"] == tenant_org:
                 schema["allowed"] = status_name(args["to"]) == "APPROVED"
-    # The chain refuses a cred def if the owner org is not APPROVED. It was when it registered the schema.
     approved = [
-        s
-        for (owner, _), s in schemas.items()
-        if s.pop("status") == "APPROVED" and org_status.get(owner, "APPROVED") == "APPROVED"
+        s for (owner, _), s in schemas.items() if s.pop("status") == "APPROVED" and org_status[owner] == "APPROVED"
     ]
     return sorted(approved, key=lambda s: (s["kind"] != "GOVERNED", s["name"].casefold(), s["version"]))
 
