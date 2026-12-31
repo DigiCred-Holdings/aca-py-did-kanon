@@ -61,9 +61,6 @@ def _approved(
             org_names[args["orgId"]], org_status[args["orgId"]] = args["name"], status_name(args["status"])
         elif event == "OrgStatusChanged":
             org_status[args["orgId"]] = status_name(args["to"])
-    # The chain refuses a cred def if the tenant's org or the schema's owner is not APPROVED.
-    if tenant_org and org_status.get(tenant_org) != "APPROVED":
-        tenant_org = None
     schemas: dict[tuple[bytes, bytes], dict[str, Any]] = {}
     for e in schema_events:
         event, args = e["event"], e["args"]
@@ -85,6 +82,7 @@ def _approved(
             schema = schemas[args["ownerOrgId"], args["schemaId"]]
             if args["granteeOrgId"] == tenant_org:
                 schema["allowed"] = status_name(args["to"]) == "APPROVED"
+    # The chain refuses a cred def if the schema's owner is not APPROVED.
     approved = [
         s for (owner, _), s in schemas.items() if s.pop("status") == "APPROVED" and org_status[owner] == "APPROVED"
     ]

@@ -226,7 +226,10 @@ async def get_schemas(request: web.Request) -> web.Response:
     # has_key raises when the key store is down. get_address would say that the tenant has no key.
     address = await service.keys.get_address(tenant) if await service.keys.has_key(tenant) else None
     org_uuid = await service.client.org_of(address) if address else None
-    return web.json_response({"results": await list_schemas(service.client, url, org_uuid)})
+    org = await service.client.get_org(org_uuid) if org_uuid else None
+    can_issue = org is not None and org["status"] == "APPROVED" and org["capabilities"]["canIssue"]
+    schemas = await list_schemas(service.client, url, org_uuid if can_issue else None)
+    return web.json_response({"results": schemas})
 
 
 @docs(tags=[TAG], summary="Register this org's DID (org admin), PENDING until VDR governance approves it")

@@ -161,8 +161,12 @@ def make_service(monkeypatch: pytest.MonkeyPatch, org: Optional[str], explorer_u
     async def org_of(address: str) -> Optional[str]:
         return org
 
+    async def get_org(org_uuid: str) -> dict[str, Any]:
+        return {"status": "APPROVED", "capabilities": {"canIssue": True}}
+
     monkeypatch.setattr(service.client, "head", head)
     monkeypatch.setattr(service.client, "org_of", org_of)
+    monkeypatch.setattr(service.client, "get_org", get_org)
     return service
 
 
@@ -248,13 +252,19 @@ async def test_the_schemas_of_an_org_that_is_not_approved_are_left_out(
     assert len(out["results"]) == 4 + len(school)
 
 
-async def test_nothing_is_allowed_for_a_tenant_whose_org_is_suspended(
-    explorer: Explorer, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("org_status,can_issue", [("SUSPENDED", True), ("APPROVED", False)])
+async def test_nothing_is_allowed_for_an_org_that_cannot_issue(
+    explorer: Explorer, monkeypatch: pytest.MonkeyPatch, org_status: str, can_issue: bool
 ) -> None:
     fill(explorer)
-    explorer.org_status(COLLEGE, SUSPENDED)
-    status, out = await get_schemas(make_service(monkeypatch, COLLEGE, explorer.url))
-    assert status == 200 and [s["allowed"] for s in out["results"]] == [False] * 5
+    service = make_service(monkeypatch, COLLEGE, explorer.url)
+
+    async def get_org(org_uuid: str) -> dict[str, Any]:
+        return {"status": org_status, "capabilities": {"canIssue": can_issue}}
+
+    monkeypatch.setattr(service.client, "get_org", get_org)
+    status, out = await get_schemas(service)
+    assert status == 200 and [s["allowed"] for s in out["results"]] == [False] * 6
 
 
 async def test_a_tenant_without_a_key_gets_the_list_and_a_key_store_that_is_down_does_not(
