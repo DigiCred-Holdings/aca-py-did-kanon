@@ -65,6 +65,11 @@ _WEB_RE = re.compile(r"(?:https?|wss?):/*(?:[^/?#]*@)?(\[[^\]]*\]|[^:/?#]*)(?::(
 _WEB_SCHEME_RE = re.compile(r"(?:https?|wss?):", re.IGNORECASE)
 _BAD_HOST_RE = re.compile(r"[\x00-\x20\x7f#%/:<>?@\[\\\]^|]")
 _IPV4_PART_RE = re.compile(r"0[xX][0-9A-Fa-f]*|[0-9]+")
+_DID_RE = re.compile(r"did:[a-z0-9]+:(?:[A-Za-z0-9._:\-]|%[0-9A-Fa-f]{2})*(?:[A-Za-z0-9._\-]|%[0-9A-Fa-f]{2})")
+
+# KanonDidRegistry MAX_ENTRIES and MAX_ALSO_KNOWN_AS
+MAX_ALSO_KNOWN_AS = 16
+MAX_ALSO_KNOWN_AS_BYTES = 512
 
 
 class DidDocumentError(ValueError):
@@ -250,6 +255,25 @@ def check_uri(value: Any, what: str) -> str:
     if not isinstance(value, str) or not _is_absolute_uri(value):
         raise DidDocumentError(f"{what} must be an absolute URI (RFC 3986): {value!r}")
     return value
+
+
+def check_also_known_as(value: Any, what: str = "also_known_as") -> list[str]:
+    if not isinstance(value, list):
+        raise DidDocumentError(f"{what} must be a list of DIDs")
+    check_also_known_as_count(value, what)
+    for i, entry in enumerate(value):
+        if not isinstance(entry, str) or _DID_RE.fullmatch(entry) is None:
+            raise DidDocumentError(f"{what}[{i}] must be a DID (did:<method>:<id>): {entry!r}")
+        if len(entry) > MAX_ALSO_KNOWN_AS_BYTES:
+            raise DidDocumentError(f"{what}[{i}] is longer than {MAX_ALSO_KNOWN_AS_BYTES} bytes")
+        if entry in value[:i]:
+            raise DidDocumentError(f"{what} lists {entry} twice")
+    return value
+
+
+def check_also_known_as_count(value: Collection[str], what: str = "also_known_as") -> None:
+    if len(value) > MAX_ALSO_KNOWN_AS:
+        raise DidDocumentError(f"{what} would have {len(value)} entries, at most {MAX_ALSO_KNOWN_AS} fit")
 
 
 def _refuse_unsupported(obj: dict[str, Any], supported: Collection[str], where: str) -> None:

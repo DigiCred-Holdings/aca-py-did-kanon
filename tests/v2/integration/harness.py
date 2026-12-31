@@ -5,9 +5,10 @@ import os
 import subprocess
 import tempfile
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 from acapy_agent.askar.profile_anon import AskarAnonCredsProfile
 from acapy_agent.config.injection_context import InjectionContext
@@ -25,6 +26,7 @@ from did_kanon.v2_0.identifiers import build_org_did, bytes16_to_uuid, uuid_to_h
 from did_kanon.v2_0.service import KanonService
 
 GOV_SCRIPT = Path(__file__).parent / "hardhat" / "kanon_gov.ts"
+ERC1967_IMPLEMENTATION_SLOT = "0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc"
 HARDHAT_MNEMONIC = "test test test test test test test test test test test junk"
 
 PENDING = 1
@@ -170,6 +172,34 @@ class Harness:
         )
         receipt = w3.eth.wait_for_transaction_receipt(w3.eth.send_raw_transaction(pauser.sign_transaction(tx).raw_transaction))
         assert receipt["status"] == 1
+
+    @contextmanager
+    def did_registry_before_also_known_as(self, creation_code: str) -> Iterator[None]:
+        """Points the DID registry proxy at an older implementation, then puts the chain back."""
+        w3 = self._w3()
+        snapshot = w3.provider.make_request("evm_snapshot", [])["result"]  # type: ignore[arg-type]
+        deployer = hardhat_account(0)
+        tx: dict[str, Any] = {
+            "data": creation_code,
+            "value": 0,
+            "nonce": w3.eth.get_transaction_count(deployer.address, "pending"),
+            "gas": 10_000_000,
+            "maxFeePerGas": w3.eth.get_block("latest")["baseFeePerGas"] * 2 + 1,
+            "maxPriorityFeePerGas": 1,
+            "chainId": self.chain_id,
+        }
+        try:
+            receipt = w3.eth.wait_for_transaction_receipt(
+                w3.eth.send_raw_transaction(deployer.sign_transaction(tx).raw_transaction)
+            )
+            implementation = receipt["contractAddress"]
+            assert implementation is not None
+            proxy = self.deployment["vdrs"][self.vdr]["didRegistry"]
+            word = "0x" + implementation[2:].lower().rjust(64, "0")
+            w3.provider.make_request("hardhat_setStorageAt", [proxy, ERC1967_IMPLEMENTATION_SLOT, word])  # type: ignore[arg-type]
+            yield
+        finally:
+            w3.provider.make_request("evm_revert", [snapshot])  # type: ignore[arg-type]
 
     def next_block_at(self, timestamp: int) -> None:
         self._w3().provider.make_request("evm_setNextBlockTimestamp", [timestamp])  # type: ignore[arg-type]

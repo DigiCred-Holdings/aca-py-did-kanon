@@ -11,6 +11,7 @@ import pytest
 from did_kanon.v2_0.converters import (
     DidDocumentError,
     build_did_document,
+    check_also_known_as,
     check_uri,
     did_document_to_struct,
     iso8601,
@@ -268,3 +269,48 @@ def test_an_unreferenced_mldsa44_multikey_round_trips_byte_exact() -> None:
     assert read["authentication"] == read["assertionMethod"] == [f"{DID}#key-1"]
     assert not {"keyAgreement", "capabilityInvocation", "capabilityDelegation"} & read.keys()
     assert did_document_to_struct(DID, read)[:3] == (vms, auth, assertion)
+
+
+@pytest.mark.parametrize(
+    "did", ["did:web:a.example", "did:web:a.example%3A8443:org:1", "did:kanon:wyedu:org:17c4485e", "did:x:" + "a" * 506]
+)
+def test_also_known_as_takes_dids(did: str) -> None:
+    assert check_also_known_as([did]) == [did]
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "https://a.example",
+        "javascript:alert(1)",
+        "data:text/html,x",
+        "file:///etc/passwd",
+        "did:web",
+        "did:web:",
+        "did:web:a.example:",
+        "did:Web:a.example",
+        "DID:web:a.example",
+        "did:web:a.example/path",
+        "did:web:a.example?q=1",
+        "did:web:a.example#key-1",
+        "did:web:a.example%3",
+        "did:web:a example",
+        "did:web:a.example\n",
+        "did:web:é.example",
+        "",
+        1,
+        "did:x:" + "a" * 507,
+    ],
+)
+def test_also_known_as_refuses_anything_else(entry: Any) -> None:
+    with pytest.raises(DidDocumentError):
+        check_also_known_as([entry])
+
+
+def test_also_known_as_refuses_duplicates_and_a_17th_entry() -> None:
+    dids = [f"did:web:{i}.example" for i in range(17)]
+    assert check_also_known_as(dids[:16]) == dids[:16]
+    with pytest.raises(DidDocumentError, match="at most 16"):
+        check_also_known_as(dids)
+    with pytest.raises(DidDocumentError, match="twice"):
+        check_also_known_as([dids[0], dids[1], dids[0]])

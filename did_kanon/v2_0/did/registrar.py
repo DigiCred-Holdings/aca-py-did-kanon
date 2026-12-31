@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Optional
 
 from acapy_agent.core.profile import Profile
@@ -17,7 +17,8 @@ from did_kanon.v2_0.converters import (
     VM_TYPES,
     DidDocumentError,
     build_did_document,
-    check_uri,
+    check_also_known_as,
+    check_also_known_as_count,
     did_document_to_struct,
     multibase_b58,
 )
@@ -45,6 +46,8 @@ class DidWriteResult:
     did_document: dict[str, Any]
     did_status: str
     verkey: Optional[str] = None
+    added: Optional[list[str]] = None
+    removed: Optional[list[str]] = None
 
     def serialize(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -56,6 +59,10 @@ class DidWriteResult:
         }
         if self.verkey:
             out["verkey"] = self.verkey
+        if self.added is not None:
+            out["added"] = self.added
+        if self.removed is not None:
+            out["removed"] = self.removed
         return out
 
 
@@ -297,8 +304,6 @@ class KanonOrgDidRegistrar:
     ) -> DidWriteResult:
         if document is None and services is None:
             raise KanonWriteRejected("pass a document or a services list")
-        if document is not None and "alsoKnownAs" in document:
-            raise KanonWriteRejected("take alsoKnownAs out of the document, set it with PUT /did-kanon/v2/did/also-known-as")
         signer = await self._service.signer(profile)
         did = signer.org_did
         async with _did_write_lock(did):
@@ -310,16 +315,20 @@ class KanonOrgDidRegistrar:
                 struct = _to_struct(did, document)
             else:
                 await self._check_primary_key(profile, did, document)
+                if "alsoKnownAs" in document:
+                    if document["alsoKnownAs"] != await self._also_known_as(did):
+                        raise KanonWriteRejected(
+                            "alsoKnownAs is not the list on chain, change it with POST /did-kanon/v2/did/also-known-as"
+                        )
+                    document = {k: v for k, v in document.items() if k != "alsoKnownAs"}
                 struct = _to_struct(did, document)
                 _refuse_pq_key_relationships(struct)
             tx = await self._service.client.update_did(signer, struct)
             return await self._result(did, tx)
 
     async def set_also_known_as(self, profile: Profile, uris: Any) -> DidWriteResult:
-        if not isinstance(uris, list):
-            raise KanonWriteRejected("also_known_as must be a list of URIs, an empty one clears it")
         try:
-            checked = [check_uri(uri, f"also_known_as[{i}]") for i, uri in enumerate(uris)]
+            checked = check_also_known_as(uris)
         except DidDocumentError as err:
             raise KanonWriteRejected(str(err)) from err
         signer = await self._service.signer(profile)
@@ -327,6 +336,41 @@ class KanonOrgDidRegistrar:
         async with _did_write_lock(did):
             tx = await self._service.client.set_also_known_as(signer, checked)
             return await self._result(did, tx)
+
+    async def change_also_known_as(self, profile: Profile, add: Any, remove: Any) -> DidWriteResult:
+        """Entries the caller does not name stay as they are, also those that are not DIDs."""
+        if not isinstance(remove, list) or not all(isinstance(entry, str) for entry in remove):
+            raise KanonWriteRejected("remove must be a list of strings")
+        try:
+            check_also_known_as(add, "add")
+        except DidDocumentError as err:
+            raise KanonWriteRejected(str(err)) from err
+        if not add and not remove:
+            raise KanonWriteRejected("pass at least one entry in add or remove")
+        both = [entry for entry in add if entry in remove]
+        if both:
+            raise KanonWriteRejected(f"add and remove both name {', '.join(both)}")
+        signer = await self._service.signer(profile)
+        did = signer.org_did
+        async with _did_write_lock(did):
+            resolved = await self._service.client.resolve_did(did)
+            current = resolved.value.get("alsoKnownAs", [])
+            added = [entry for entry in add if entry not in current]
+            removed = [entry for entry in current if entry in remove]
+            if not added and not removed:
+                status = resolved.metadata["kanon"]["didStatus"]
+                return DidWriteResult(did, None, None, resolved.value, status, added=[], removed=[])
+            wanted = [entry for entry in current if entry not in remove] + added
+            try:
+                check_also_known_as_count(wanted)
+            except DidDocumentError as err:
+                raise KanonWriteRejected(str(err)) from err
+            tx = await self._service.client.set_also_known_as(signer, wanted)
+            return replace(await self._result(did, tx), added=added, removed=removed)
+
+    async def _also_known_as(self, did: str) -> list[str]:
+        links: list[str] = (await self._service.client.resolve_did(did)).value.get("alsoKnownAs", [])
+        return links
 
     async def _check_primary_key(self, profile: Profile, did: str, document: dict[str, Any]) -> None:
         """A document PUT must keep #key-1 on the key the wallet signs as the DID with. Rotation creates the

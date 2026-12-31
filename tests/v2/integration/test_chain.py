@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import uuid
 
 import pytest
@@ -118,7 +119,7 @@ async def test_org_did_lifecycle(harness: Harness) -> None:
             signature = await wallet.sign_message(b"after rotation", local.verkey)
             assert await wallet.verify_message(b"after rotation", signature, rotated.verkey, ED25519)
 
-        links = ["did:web:c.example", "https://c.example"]
+        links = ["did:web:c.example", "did:web:d.example"]
         version = int((await org.service.client.resolve_did(org.did)).metadata["versionId"])
         linked = await registrar.set_also_known_as(org.profile, links)
         assert linked.did_document["alsoKnownAs"] == links
@@ -127,9 +128,10 @@ async def test_org_did_lifecycle(harness: Harness) -> None:
         assert result.document_metadata["versionId"] == str(version + 1)
         rotated = await registrar.rotate_key(org.profile)
         assert rotated.did_document["alsoKnownAs"] == links
-        with pytest.raises(KanonContractError) as duplicate:
-            await registrar.set_also_known_as(org.profile, [links[0], links[0]])
-        assert duplicate.value.error_name == "DuplicateAlsoKnownAs"
+        changed = await registrar.change_also_known_as(org.profile, ["did:web:e.example"], [links[0]])
+        assert changed.did_document["alsoKnownAs"] == [links[1], "did:web:e.example"]
+        assert (await registrar.change_also_known_as(org.profile, [links[1]], [links[0]])).tx_hash is None
+        assert (await registrar.update(org.profile, document=changed.did_document)).did_document == changed.did_document
         assert "alsoKnownAs" not in (await registrar.set_also_known_as(org.profile, [])).did_document
 
         harness.set_did_status(org.uuid, SUSPENDED)
@@ -143,6 +145,28 @@ async def test_org_did_lifecycle(harness: Harness) -> None:
         harness.set_did_status(org.uuid, ARCHIVED)
         meta = (await resolver.resolve_with_metadata(org.profile, org.did)).document_metadata
         assert meta["kanon"]["didStatus"] == "ARCHIVED" and meta["deactivated"] is True
+    finally:
+        await org.service.close()
+
+
+async def test_a_registry_from_before_also_known_as(harness: Harness) -> None:
+    before = harness.hardhat_dir / "test/v2/vectors/did-registry-before-also-known-as.json"
+    if not before.exists():
+        pytest.skip(f"{before} is missing, use a contracts checkout that has alsoKnownAs")
+    org = await new_org(harness, "Issuer Old Registry")
+    try:
+        registrar = KanonOrgDidRegistrar(org.service)
+        created = await registrar.register(org.profile)
+        await registrar.change_also_known_as(org.profile, ["did:web:c.example"], [])
+        with harness.did_registry_before_also_known_as(json.loads(before.read_text())["bytecode"]):
+            result = await did_resolver(org).resolve_with_metadata(org.profile, org.did)
+            assert result.did_document == created.did_document
+            services = [{"id": "#a", "type": "LinkedDomains", "serviceEndpoint": "https://a.example"}]
+            assert (await registrar.update(org.profile, services=services)).did_document["service"]
+            with pytest.raises(KanonContractError):
+                await registrar.change_also_known_as(org.profile, ["did:web:d.example"], [])
+        links = (await did_resolver(org).resolve(org.profile, org.did))["alsoKnownAs"]
+        assert links == ["did:web:c.example"]
     finally:
         await org.service.close()
 

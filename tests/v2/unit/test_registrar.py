@@ -48,6 +48,7 @@ class _Client:
         self.writes: list[str] = []
         self.updates: list[Any] = []
         self.also_known_as: list[str] = []
+        self.link_writes: list[list[str]] = []
         self.fail_update: Optional[Exception] = None
 
     def put(self, verkey: str) -> None:
@@ -57,6 +58,7 @@ class _Client:
     async def resolve_did(self, did: str) -> Resolved:
         if self.document is None and not self.writes:
             raise KanonNotFound(f"DID not found: {did}")
+        await asyncio.sleep(0)
         links = {"alsoKnownAs": self.also_known_as} if self.also_known_as else {}
         return Resolved({**(self.document or {"id": DID}), **links}, {"kanon": {"didStatus": "PENDING"}})
 
@@ -71,6 +73,8 @@ class _Client:
         return SimpleNamespace(doc=_chain_doc(self.raw))
 
     async def set_also_known_as(self, signer: Any, uris: list[str]) -> TxResult:
+        await asyncio.sleep(0)
+        self.link_writes.append(uris)
         self.also_known_as = uris
         return TxResult("0xaca", 9, 3)
 
@@ -271,15 +275,15 @@ async def test_put_did_cannot_swap_key_1_to_a_key_the_wallet_did_does_not_use(pr
 async def test_set_also_known_as_replaces_and_clears_the_list(profile: Profile) -> None:
     service, _old = await _registered(profile)
     registrar = KanonOrgDidRegistrar(service)  # type: ignore[arg-type]
-    links = ["did:web:a.example", "https://a.example"]
+    links = ["did:web:a.example", "did:web:b.example%3A8443:org"]
     result = await registrar.set_also_known_as(profile, links)
     assert result.tx_hash == "0xaca" and result.did_document["alsoKnownAs"] == links
     cleared = await registrar.set_also_known_as(profile, [])
     assert "alsoKnownAs" not in cleared.did_document and service.client.updates == []
 
 
-@pytest.mark.parametrize("uris", [None, "did:web:a.example", ["did:web:a.example", "a.example"], [1]])
-async def test_set_also_known_as_refuses_anything_but_a_list_of_absolute_uris(profile: Profile, uris: Any) -> None:
+@pytest.mark.parametrize("uris", [None, "did:web:a.example", ["did:web:a.example", "https://a.example"], [1]])
+async def test_set_also_known_as_refuses_anything_but_a_list_of_dids(profile: Profile, uris: Any) -> None:
     service, _old = await _registered(profile)
     service.client.also_known_as = ["did:web:a.example"]
     with pytest.raises(KanonWriteRejected, match="also_known_as"):
@@ -293,10 +297,106 @@ async def test_other_did_writes_work_and_keep_the_list_while_also_known_as_is_se
     await registrar.set_also_known_as(profile, ["did:web:a.example"])
     for result in (await registrar.rotate_key(profile), await registrar.update(profile, services=[])):
         assert result.did_document["alsoKnownAs"] == ["did:web:a.example"]
-    with pytest.raises(KanonWriteRejected, match="did/also-known-as"):
-        await registrar.update(profile, document=result.did_document)
     document = {k: v for k, v in result.did_document.items() if k != "alsoKnownAs"}
     assert (await registrar.update(profile, document=document)).did_document == result.did_document
+
+
+@pytest.mark.parametrize("on_chain", [["did:web:a.example", "https://a.example"], []])
+async def test_a_document_with_the_also_known_as_on_chain_is_accepted(profile: Profile, on_chain: list[str]) -> None:
+    service, _old = await _registered(profile)
+    service.client.also_known_as = on_chain
+    resolved = {**(await service.client.resolve_did(DID)).value, "alsoKnownAs": on_chain}
+    services = [{"id": f"{DID}#didcomm", "type": "DIDCommMessaging", "serviceEndpoint": "https://agent.example"}]
+    result = await KanonOrgDidRegistrar(service).update(profile, document={**resolved, "service": services})  # type: ignore[arg-type]
+    assert result.did_document["service"] == services and result.did_document.get("alsoKnownAs", []) == on_chain
+    assert len(service.client.updates) == 1 and service.client.link_writes == []
+
+
+@pytest.mark.parametrize("links", [["did:web:b.example"], ["did:web:a.example", "did:web:b.example"], [], None])
+async def test_a_document_with_another_also_known_as_is_refused(profile: Profile, links: Any) -> None:
+    service, _old = await _registered(profile)
+    service.client.also_known_as = ["did:web:a.example"]
+    document = {**(await service.client.resolve_did(DID)).value, "alsoKnownAs": links}
+    with pytest.raises(KanonWriteRejected, match="POST /did-kanon/v2/did/also-known-as"):
+        await KanonOrgDidRegistrar(service).update(profile, document=document)  # type: ignore[arg-type]
+    assert service.client.updates == [] and service.client.link_writes == []
+
+
+async def test_the_document_list_is_compared_after_a_pending_link_write(profile: Profile) -> None:
+    service, _old = await _registered(profile)
+    registrar = KanonOrgDidRegistrar(service)  # type: ignore[arg-type]
+    before = {**(await service.client.resolve_did(DID)).value, "alsoKnownAs": []}
+    linked, stale = await asyncio.gather(
+        registrar.change_also_known_as(profile, ["did:web:a.example"], []),
+        registrar.update(profile, document=before),
+        return_exceptions=True,
+    )
+    assert linked.added == ["did:web:a.example"]  # type: ignore[union-attr]
+    assert isinstance(stale, KanonWriteRejected) and service.client.updates == []
+
+
+async def test_change_also_known_as_adds_and_removes_only_what_is_named(profile: Profile) -> None:
+    service, _old = await _registered(profile)
+    registrar = KanonOrgDidRegistrar(service)  # type: ignore[arg-type]
+    service.client.also_known_as = ["https://a.example", "did:web:old.example", "did:web:a.example"]
+    result = await registrar.change_also_known_as(
+        profile, ["did:web:a.example", "did:web:b.example"], ["did:web:old.example", "did:web:unlisted.example"]
+    )
+    assert result.did_document["alsoKnownAs"] == ["https://a.example", "did:web:a.example", "did:web:b.example"]
+    assert (result.added, result.removed, result.tx_hash) == (["did:web:b.example"], ["did:web:old.example"], "0xaca")
+
+    result = await registrar.change_also_known_as(profile, [], ["https://a.example"])
+    assert result.removed == ["https://a.example"] and "https://a.example" not in result.did_document["alsoKnownAs"]
+
+
+async def test_change_also_known_as_writes_nothing_when_nothing_changes(profile: Profile) -> None:
+    service, _old = await _registered(profile)
+    service.client.also_known_as = ["did:web:a.example"]
+    result = await KanonOrgDidRegistrar(service).change_also_known_as(  # type: ignore[arg-type]
+        profile, ["did:web:a.example"], ["did:web:unlisted.example"]
+    )
+    out = result.serialize()
+    assert (out["tx_hash"], out["added"], out["removed"]) == (None, [], [])
+    assert out["did_document"]["alsoKnownAs"] == ["did:web:a.example"] and service.client.link_writes == []
+
+
+async def test_changes_at_the_same_time_keep_every_entry(profile: Profile) -> None:
+    service, _old = await _registered(profile)
+    registrar = KanonOrgDidRegistrar(service)  # type: ignore[arg-type]
+    dids = [f"did:web:{i}.example" for i in range(5)]
+    await asyncio.gather(*(registrar.change_also_known_as(profile, [did], []) for did in dids))
+    assert sorted(service.client.also_known_as) == dids
+
+
+@pytest.mark.parametrize(
+    ("add", "remove"),
+    [
+        ([], []),
+        (None, ["did:web:0.example"]),
+        (["did:web:new.example"], None),
+        (["did:web:new.example"], [1]),
+        (["https://a.example"], []),
+        (["did:web:new.example", "did:web:new.example"], []),
+        (["did:web:new.example"], ["did:web:new.example"]),
+        (["did:web:new.example"], []),
+    ],
+    ids=["empty", "add-null", "remove-null", "remove-not-a-string", "not-a-did", "duplicate", "in-both", "too-many"],
+)
+async def test_change_also_known_as_refuses_a_bad_change(profile: Profile, add: Any, remove: Any) -> None:
+    service, _old = await _registered(profile)
+    service.client.also_known_as = [f"did:web:{i}.example" for i in range(16)]
+    with pytest.raises(KanonWriteRejected):
+        await KanonOrgDidRegistrar(service).change_also_known_as(profile, add, remove)  # type: ignore[arg-type]
+    assert service.client.link_writes == []
+
+
+async def test_a_full_list_takes_a_new_entry_in_place_of_a_removed_one(profile: Profile) -> None:
+    service, _old = await _registered(profile)
+    service.client.also_known_as = [f"did:web:{i}.example" for i in range(16)]
+    result = await KanonOrgDidRegistrar(service).change_also_known_as(  # type: ignore[arg-type]
+        profile, ["did:web:new.example"], ["did:web:0.example"]
+    )
+    assert len(result.did_document["alsoKnownAs"]) == 16
 
 
 async def test_rotate_key_keeps_the_bytes_of_every_other_entry(profile: Profile) -> None:
